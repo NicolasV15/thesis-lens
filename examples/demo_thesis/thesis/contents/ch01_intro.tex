@@ -1,0 +1,40 @@
+\chapter{绪论}
+\label{chap:intro}
+
+\section{研究背景与意义}
+\label{sec:intro_bg}
+
+定向声束控制在工业无损检测、室内声场分区与水下探测中具有广泛应用~\cite{chen2022metasurface,miller2021beamforming}。传统相控阵依赖密集换能器与多通道移相电路，系统体积与功耗难以进一步压缩。
+
+图~\ref{fig:array_topology} 给出了本文研究的双层亥姆霍兹超表面单元拓扑结构。与已有单腔结构~\cite{sato2023helmholtz} 相比，双腔耦合机制在 \SI{1.8}{\kilo\hertz} 至 \SI{3.0}{\kilo\hertz} 频段内扩展了相位覆盖范围，并将厚度压缩至 $\lambda / 12$。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.82\textwidth]{array_topology}
+  \bicaption{双层亥姆霍兹超表面单元拓扑与声学通道示意图}{Topology and acoustic channel diagram of the dual-cavity Helmholtz metasurface unit cell.}
+  \label{fig:array_topology}
+\end{figure}
+
+表~\ref{tab:spec_comparison} 汇总了近年来典型声学波束成形方案的关键性能指标，其中本文目标方案在保持 92.6\% 透射效率的同时将工作带宽提升至 41.5\%。
+
+\begin{table}[htbp]
+  \centering
+  \bicaption{典型声学超表面波束成形方案性能对比}{Performance comparison of representative acoustic metasurface beamforming schemes.}
+  \label{tab:spec_comparison}
+  \begin{tabular}{llcccc}
+    \toprule
+    \multirow{2}{*}{方案来源} & \multirow{2}{*}{单元机制} & \multicolumn{2}{c}{工作频段特性} & 透射效率 & 旁瓣抑制 \\
+    \cmidrule(lr){3-4}
+    & & 中心频率 $f_0$ & 相对带宽 & $\eta$ (\%) & $\mathrm{SLR}$ (dB) \\
+    \midrule
+    Chen et al.~\cite{chen2022metasurface} & 迷宫折叠通道 & \SI{2.0}{\kilo\hertz} & 24.0\% & 84.2 & 13.5 \\
+    Sato et al.~\cite{sato2023helmholtz} & 单腔亥姆霍兹 & \SI{2.5}{\kilo\hertz} & 31.2\% & 88.7 & 15.8 \\
+    本文目标设计 & 双腔自适应耦合 & \SI{2.4}{\kilo\hertz} & 41.5\% & 92.6 & 18.4 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{本文主要内容}
+\label{sec:intro_outline}
+
+后续章节围绕离散相位建模、多角度波束扫描实验与宽频误差分析展开。\todo{补充第三章声学暗室校准环境温度记录。}

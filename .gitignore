@@ -1,0 +1,22 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.cache/
+
+# Node / Frontend
+web/node_modules/
+web/.vite/
+web/dist/
+*.tsbuildinfo
+
+# OS & Editors
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/

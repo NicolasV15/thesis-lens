@@ -1,0 +1,36 @@
+\chapter{原型加工与声学暗室实验验证}
+\label{chap:experiments}
+
+\section{测试平台与标定流程}
+\label{sec:exp_setup}
+
+采用光敏树脂 3D 打印工艺制备了 16 单元双腔阵列样件，并在半消声室内开展扫频测量~\cite{patel2024anechoic}。测试声源位于样件前方 \SI{1.2}{\meter} 处，接收麦克风沿半径 \SI{1.5}{\meter} 圆弧步进扫描。
+
+\section{实测波束效率与误差分析}
+\label{sec:exp_results}
+
+图~\ref{fig:measured_sweep} 展示了 \SI{1.8}{\kilo\hertz} 至 \SI{3.0}{\kilo\hertz} 频段内仿真与实测透射效率曲线的对比结果。在中心频率 \SI{2.4}{\kilo\hertz} 处实测透射效率达到 91.8\%，仅比表~\ref{tab:spec_comparison} 中的仿真值 92.6\% 偏低 0.8\%，主要源于树脂微通道壁面黏滞边界层损耗。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.78\textwidth]{measured_sweep}
+  \bicaption{样件仿真与声学暗室实测透射效率扫频对比}{Simulated versus anechoic-chamber measured transmission efficiency across frequency.}
+  \label{fig:measured_sweep}
+\end{figure}
+
+表~\ref{tab:chamber_summary} 汇总了四个偏转角下的实测结果，其中大角度 $45^\circ$ 处的长期热漂移重复测试尚待补齐：\pendingdata{待补充 45 度偏转角 5 次重复测量方差}。此外，高湿度工况数据将在终稿前更新：\pendingdata{待补充 80\% RH 工况对照记录}。
+
+\begin{table}[htbp]
+  \centering
+  \bicaption{多偏转角声学暗室实测汇总表}{Summary of anechoic-chamber measurements across steering angles.}
+  \label{tab:chamber_summary}
+  \begin{tabular}{lcccc}
+    \toprule
+    目标偏转角 $\theta_t$ & 实测主瓣角 & 主瓣宽度 & 实测效率 $\eta$ (\%) & 旁瓣抑制 (dB) \\
+    \midrule
+    $15^\circ$ & $14.8^\circ$ & $8.9^\circ$ & 93.4 & 19.1 \\
+    $30^\circ$ & $29.7^\circ$ & $9.8^\circ$ & 91.8 & 18.4 \\
+    $45^\circ$ & $44.2^\circ$ & $11.5^\circ$ & 87.9 & 16.2 \\
+    \bottomrule
+  \end{tabular}
+\end{table}

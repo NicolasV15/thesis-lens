@@ -1,0 +1,58 @@
+import type {
+  ChecksResponse,
+  FiguresResponse,
+  OverviewResponse,
+  SearchResponse,
+  TablesResponse,
+} from "./types";
+
+async function fetchJson<T>(url: string): Promise<T> {
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+  }
+  return (await res.json()) as T;
+}
+
+export function fetchOverview(refresh = false): Promise<OverviewResponse> {
+  return fetchJson<OverviewResponse>(refresh ? "/api/overview?refresh=1" : "/api/overview");
+}
+
+export function fetchFigures(): Promise<FiguresResponse> {
+  return fetchJson<FiguresResponse>("/api/figures");
+}
+
+export function fetchTables(): Promise<TablesResponse> {
+  return fetchJson<TablesResponse>("/api/tables");
+}
+
+export function fetchChecks(refresh = false): Promise<ChecksResponse> {
+  return fetchJson<ChecksResponse>(refresh ? "/api/checks?refresh=1" : "/api/checks");
+}
+
+export function searchThesis(
+  query: string,
+  scope: "all" | "tables" | "prose" = "all",
+): Promise<SearchResponse> {
+  const params = new URLSearchParams({ q: query, scope });
+  return fetchJson<SearchResponse>(`/api/search?${params.toString()}`);
+}
+
+export function figureImageUrl(assetId: string, dpi: 180 | 300 = 180, rev = 0): string {
+  return `/api/figures/image?asset_id=${encodeURIComponent(assetId)}&dpi=${dpi}&r=${rev}`;
+}
+
+export async function copyToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand("copy");
+  document.body.removeChild(ta);
+}

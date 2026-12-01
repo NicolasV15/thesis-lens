@@ -1,0 +1,22 @@
+project:
+  name: "Demo Acoustic Metasurface Thesis"
+  tex_root: "thesis"
+  main_tex: "main.tex"
+  figure_source_dirs:
+    - "figure_sources"
+  todo_macros:
+    - "pendingdata"
+    - "todo"
+  chapter_budgets:
+    ch01_intro.tex:
+      min_chars: 400
+      max_chars: 1200
+    ch02_modeling.tex:
+      min_chars: 500
+      max_chars: 1400
+    ch03_experiments.tex:
+      min_chars: 450
+      max_chars: 1200
+  external_checks:
+    - name: "Demo Static Sanity Check"
+      cmd: ["python3", "scripts/demo_check.py", "--json"]

@@ -1,0 +1,926 @@
+"""General read-only LaTeX thesis parser: chapters, figures, tables, BibTeX, macros, refs, and search."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from .config import ChapterBudget, ThesisConfig
+from .pdf_assets import AssetManager, SourceIndex
+from .table_parser import (
+    extract_braced,
+    extract_bracket,
+    extract_numeric_tokens,
+    normalize_latex_inline,
+    parse_latex_table,
+)
+
+INPUT_CMD_RE = re.compile(r"\\(?:input|include)\s*\{([^}]+)\}")
+GRAPHICSPATH_RE = re.compile(r"\\graphicspath\s*\{")
+GRAPHICSEXT_RE = re.compile(r"\\DeclareGraphicsExtensions\s*\{([^}]+)\}")
+ADDBIB_RE = re.compile(r"\\addbibresource(?:\[[^\]]*\])?\s*\{([^}]+)\}")
+BIBLIO_RE = re.compile(r"\\bibliography\s*\{([^}]+)\}")
+
+HEADING_RE = re.compile(r"\\(chapter|section|subsection|subsubsection)(\*?)(?:\[[^\]]*\])?\s*\{")
+ENV_START_RE = re.compile(r"\\begin\{(figure\*?|table\*?|sidewaystable\*?|longtable|equation|align|gather|multline|eqnarray)\}")
+INCLUDEGRAPHICS_RE = re.compile(r"\\includegraphics(?:\[([^\]]*)\])?\s*\{([^}]+)\}")
+LABEL_RE = re.compile(r"\\label\s*\{([^}]+)\}")
+REF_RE = re.compile(r"\\(?:ref|autoref|cref|Cref|eqref|pageref)\s*\{([^}]+)\}")
+CITE_RE = re.compile(r"\\(?:[a-zA-Z]*cite[a-zA-Z]*)\*?(?:\[[^\]]*\]){0,2}\s*\{([^}]+)\}")
+MACRO_DEF_LINE_RE = re.compile(
+    r"\\(?:new|renew|provide)command\*?|\\DeclareRobustCommand\*?|\\def\b|\\let\b"
+)
+
+CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
+LATIN_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:[-'.][A-Za-z0-9]+)*")
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？；])\s*|(?<=[.!?;])(?:\s+|$)|\n{2,}")
+
+
+def strip_latex_comments_preserve_lines(text: str) -> str:
+    """Remove LaTeX % comments while preserving line count and escaped \\%."""
+    out_lines: List[str] = []
+    for line in text.splitlines():
+        buf: List[str] = []
+        i = 0
+        n = len(line)
+        while i < n:
+            ch = line[i]
+            if ch == "\\" and i + 1 < n:
+                buf.append(line[i : i + 2])
+                i += 2
+                continue
+            if ch == "%":
+                break
+            buf.append(ch)
+            i += 1
+        out_lines.append("".join(buf))
+    return "\n".join(out_lines)
+
+
+def _line_number_at(text: str, pos: int) -> int:
+    return text.count("\n", 0, pos) + 1
+
+
+def _find_matching_env_end(text: str, env_name: str, search_from: int) -> Optional[Tuple[int, int]]:
+    token_re = re.compile(r"\\(begin|end)\{" + re.escape(env_name) + r"\}")
+    depth = 1
+    for m in token_re.finditer(text, search_from):
+        if m.group(1) == "begin":
+            depth += 1
+        else:
+            depth -= 1
+            if depth == 0:
+                return m.start(), m.end()
+    return None
+
+
+def _extract_caption_pair(block: str) -> Tuple[str, str]:
+    """Extract (primary/zh caption, secondary/en caption) from \\bicaption or \\caption."""
+    m_bi = re.search(r"\\bicaption(?![A-Za-z])", block)
+    if m_bi:
+        cur = m_bi.end()
+        opt = extract_bracket(block, cur)
+        if opt:
+            cur = opt[1]
+        g1 = extract_braced(block, cur)
+        if g1:
+            cur = g1[1]
+            opt2 = extract_bracket(block, cur)
+            if opt2:
+                cur = opt2[1]
+            g2 = extract_braced(block, cur)
+            _, zh_plain, _ = normalize_latex_inline(g1[0])
+            _, en_plain, _ = normalize_latex_inline(g2[0]) if g2 else ([], "", [])
+            return zh_plain, en_plain
+
+    m_cap = re.search(r"\\caption\*?(?![A-Za-z])", block)
+    if m_cap:
+        cur = m_cap.end()
+        opt = extract_bracket(block, cur)
+        if opt:
+            cur = opt[1]
+        g1 = extract_braced(block, cur)
+        if g1:
+            _, plain, _ = normalize_latex_inline(g1[0])
+            return plain, ""
+
+    return "", ""
+
+
+def _resolve_tex_include(tex_root: Path, current_dir: Path, raw_target: str) -> Optional[Path]:
+    clean = raw_target.strip()
+    if not clean:
+        return None
+    candidates: List[Path] = []
+    for base in (tex_root, current_dir):
+        p = base / clean
+        candidates.append(p)
+        if p.suffix != ".tex":
+            candidates.append(Path(f"{p}.tex"))
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve()
+    return None
+
+
+def _extract_graphics_paths(text: str, tex_root: Path) -> List[Path]:
+    paths: List[Path] = []
+    for m in GRAPHICSPATH_RE.finditer(text):
+        outer = extract_braced(text, m.end() - 1)
+        if not outer:
+            continue
+        inner = outer[0]
+        cur = 0
+        while cur < len(inner):
+            grp = extract_braced(inner, cur)
+            if not grp:
+                cur += 1
+                continue
+            raw_dir = grp[0].strip()
+            if raw_dir:
+                p = Path(raw_dir)
+                resolved = p.resolve() if p.is_absolute() else (tex_root / p).resolve()
+                if resolved.is_dir() and resolved not in paths:
+                    paths.append(resolved)
+            cur = grp[1]
+    return paths
+
+
+def _clean_prose_text(raw: str) -> str:
+    """Convert raw LaTeX prose chunk into readable plain text for counts, snippets, and search."""
+    s = raw
+    # Remove figure/table/equation blocks before counting prose
+    for env in ("figure", "figure*", "table", "table*", "sidewaystable", "sidewaystable*", "equation", "equation*", "align", "align*", "gather", "gather*", "lstlisting", "verbatim"):
+        s = re.sub(r"\\begin\{" + re.escape(env) + r"\}.*?\\end\{" + re.escape(env) + r"\}", " ", s, flags=re.S)
+    # Remove labels and formatting declarations
+    s = re.sub(r"\\(?:label|centering|vspace|hspace|noindent|clearpage|newpage|tableofcontents|listoffigures|listoftables|maketitle|copyrightpage|frontmatter|mainmatter|backmatter|printbibliography)\*?(?:\[[^\]]*\])?(?:\{[^}]*\})?", " ", s)
+    _, plain, _ = normalize_latex_inline(s)
+    # Remove remaining lone commands like \chapter{...} wrappers
+    plain = re.sub(r"\\(?:chapter|section|subsection|subsubsection|paragraph)\*?(?:\[[^\]]*\])?\{([^}]*)\}", r"\1", plain)
+    plain = re.sub(r"\\[A-Za-z]+\*?(?:\[[^\]]*\])?", " ", plain)
+    plain = plain.replace("{", "").replace("}", "")
+    plain = re.sub(r"[ \t]+", " ", plain)
+    return plain.strip()
+
+
+def _count_text_metrics(cleaned_prose: str) -> Dict[str, int]:
+    cjk_chars = len(CJK_CHAR_RE.findall(cleaned_prose))
+    non_cjk = CJK_CHAR_RE.sub(" ", cleaned_prose)
+    latin_words = len(LATIN_WORD_RE.findall(non_cjk))
+    latin_chars = sum(len(w) for w in LATIN_WORD_RE.findall(non_cjk))
+    # Bilingual char metric: CJK characters + Latin/numeric characters
+    total_chars = cjk_chars + latin_chars
+    return {
+        "cjk_chars": cjk_chars,
+        "latin_words": latin_words,
+        "total_chars": total_chars,
+        "word_equiv": cjk_chars + latin_words,
+    }
+
+
+def parse_bibtex_file(path: Path) -> List[Dict[str, Any]]:
+    """Parse entries from a .bib file using balanced brace scanning."""
+    if not path.is_file():
+        return []
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    entries: List[Dict[str, Any]] = []
+    pos = 0
+    n = len(text)
+    entry_start_re = re.compile(r"@([A-Za-z]+)\s*([{(])")
+    while pos < n:
+        m = entry_start_re.search(text, pos)
+        if not m:
+            break
+        etype = m.group(1).lower()
+        open_ch = m.group(2)
+        close_ch = "}" if open_ch == "{" else ")"
+        # Scan balanced body
+        depth = 0
+        i = m.end() - 1
+        while i < n:
+            ch = text[i]
+            if ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        body = text[m.end() : i]
+        pos = i + 1
+        if etype in ("comment", "preamble", "string"):
+            continue
+        comma_idx = body.find(",")
+        if comma_idx < 0:
+            continue
+        key = body[:comma_idx].strip()
+        if not key:
+            continue
+        fields_raw = body[comma_idx + 1 :]
+        year_m = re.search(r"\byear\s*=\s*[\{\"']?\s*(\d{4})", fields_raw, re.I)
+        title_m = re.search(r"\btitle\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|\"([^\"]*)\")", fields_raw, re.I | re.S)
+        author_m = re.search(r"\bauthor\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|\"([^\"]*)\")", fields_raw, re.I | re.S)
+        title = (title_m.group(1) or title_m.group(2) or "").strip() if title_m else ""
+        author = (author_m.group(1) or author_m.group(2) or "").strip() if author_m else ""
+        entries.append(
+            {
+                "key": key,
+                "type": etype,
+                "year": int(year_m.group(1)) if year_m else None,
+                "title": re.sub(r"\s+", " ", title.replace("{", "").replace("}", "")),
+                "author": re.sub(r"\s+", " ", author.replace("{", "").replace("}", "")),
+                "file": path.name,
+            }
+        )
+    return entries
+
+
+def _extract_subcaptions(fig_body: str, num_images: int) -> List[str]:
+    """Best-effort extraction of subfigure captions (\\subfloat, subfigure env, or minipage \\centerline)."""
+    caps: List[str] = []
+    for m in re.finditer(r"\\subfloat\s*\[([^\]]*)\]", fig_body):
+        _, plain, _ = normalize_latex_inline(m.group(1))
+        caps.append(plain)
+    if len(caps) == num_images:
+        return caps
+
+    caps = []
+    for m in re.finditer(r"\\centerline\s*\{([^}]*)\}", fig_body):
+        _, plain, _ = normalize_latex_inline(m.group(1))
+        caps.append(plain)
+    if len(caps) == num_images:
+        return caps
+
+    caps = []
+    for m in re.finditer(r"\\begin\{subfigure\}.*?\\end\{subfigure\}", fig_body, re.S):
+        c1, _ = _extract_caption_pair(m.group(0))
+        caps.append(c1)
+    if len(caps) == num_images:
+        return caps
+
+    return [""] * num_images
+
+
+def _match_budget(budgets: Dict[str, ChapterBudget], rel_file: str) -> Optional[ChapterBudget]:
+    if not budgets:
+        return None
+    if rel_file in budgets:
+        return budgets[rel_file]
+    base = Path(rel_file).name
+    if base in budgets:
+        return budgets[base]
+    stem = Path(rel_file).stem
+    if stem in budgets:
+        return budgets[stem]
+    return None
+
+
+def _extract_context_snippet(text: str, pos: int, span_len: int = 160) -> str:
+    start = max(0, pos - span_len)
+    end = min(len(text), pos + span_len)
+    chunk = text[start:end]
+    # Trim to paragraph boundaries if available
+    prev_para = chunk.rfind("\n\n", 0, pos - start)
+    if prev_para >= 0:
+        chunk = chunk[prev_para + 2 :]
+    cleaned = _clean_prose_text(chunk)
+    return cleaned[:260]
+
+
+def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str, Any]:
+    """Parse an entire LaTeX thesis project read-only and return structured snapshot."""
+    main_path = config.main_tex_path
+    if not main_path.is_file():
+        raise FileNotFoundError(f"Main TeX file not found: {main_path}")
+
+    tex_root = config.tex_root.resolve()
+    graphics_paths: List[Path] = []
+    graphics_exts: List[str] = []
+    bib_files: List[Path] = []
+    visited_tex: List[Path] = []
+    visited_set: Set[Path] = set()
+
+    # Traverse main.tex in document order, tracking preamble vs body zones
+    ordered_docs: List[Dict[str, Any]] = []
+    state = {"zone": "preamble"}
+
+    def _walk_tex(path: Path, is_root: bool = False) -> None:
+        resolved = path.resolve()
+        if resolved in visited_set:
+            return
+        visited_set.add(resolved)
+        visited_tex.append(resolved)
+
+        raw = resolved.read_text(encoding="utf-8", errors="ignore")
+        uncommented = strip_latex_comments_preserve_lines(raw)
+
+        # Gather preamble/global directives from every included file
+        for gp in _extract_graphics_paths(uncommented, tex_root):
+            if gp not in graphics_paths:
+                graphics_paths.append(gp)
+        for ext_m in GRAPHICSEXT_RE.finditer(uncommented):
+            for part in ext_m.group(1).split(","):
+                e = part.strip()
+                if e and e not in graphics_exts:
+                    graphics_exts.append(e)
+        for bib_m in ADDBIB_RE.finditer(uncommented):
+            bpath = (tex_root / bib_m.group(1).strip()).resolve()
+            if bpath.is_file() and bpath not in bib_files:
+                bib_files.append(bpath)
+        for bib_m in BIBLIO_RE.finditer(uncommented):
+            for part in bib_m.group(1).split(","):
+                name = part.strip()
+                if not name:
+                    continue
+                if not name.endswith(".bib"):
+                    name += ".bib"
+                bpath = (tex_root / name).resolve()
+                if bpath.is_file() and bpath not in bib_files:
+                    bib_files.append(bpath)
+
+        # Scan sequentially for zone switches and \input/\include
+        directive_re = re.compile(
+            r"\\begin\{document\}|\\frontmatter\b|\\mainmatter\b|\\backmatter\b|\\(?:input|include)\s*\{([^}]+)\}"
+        )
+
+        # Split non-include body segments if this file has inline content
+        pos = 0
+        own_chunks: List[Tuple[str, str, int]] = []
+        for dm in directive_re.finditer(uncommented):
+            chunk = uncommented[pos : dm.start()]
+            if chunk.strip() and state["zone"] != "preamble":
+                own_chunks.append((state["zone"], chunk, _line_number_at(uncommented, pos)))
+            tok = dm.group(0)
+            if tok == r"\begin{document}":
+                state["zone"] = "mainmatter"
+            elif tok.startswith(r"\frontmatter"):
+                state["zone"] = "frontmatter"
+            elif tok.startswith(r"\mainmatter"):
+                state["zone"] = "mainmatter"
+            elif tok.startswith(r"\backmatter"):
+                state["zone"] = "backmatter"
+            else:
+                target = dm.group(1)
+                inc_path = _resolve_tex_include(tex_root, resolved.parent, target)
+                if inc_path is not None:
+                    if own_chunks:
+                        ordered_docs.append(
+                            {
+                                "path": resolved,
+                                "rel_path": str(resolved.relative_to(tex_root)),
+                                "zone": own_chunks[0][0],
+                                "raw": raw,
+                                "text": "\n".join(c[1] for c in own_chunks),
+                                "line_offset": own_chunks[0][2] - 1,
+                                "is_fragment": True,
+                            }
+                        )
+                        own_chunks = []
+                    _walk_tex(inc_path, is_root=False)
+            pos = dm.end()
+
+        tail = uncommented[pos:]
+        if not is_root and state["zone"] != "preamble":
+            ordered_docs.append(
+                {
+                    "path": resolved,
+                    "rel_path": str(resolved.relative_to(tex_root)),
+                    "zone": state["zone"],
+                    "raw": raw,
+                    "text": uncommented,
+                    "line_offset": 0,
+                    "is_fragment": False,
+                }
+            )
+        elif is_root and tail.strip() and state["zone"] != "preamble":
+            own_chunks.append((state["zone"], tail, _line_number_at(uncommented, pos)))
+            ordered_docs.append(
+                {
+                    "path": resolved,
+                    "rel_path": str(resolved.relative_to(tex_root)),
+                    "zone": own_chunks[0][0],
+                    "raw": raw,
+                    "text": "\n".join(c[1] for c in own_chunks),
+                    "line_offset": own_chunks[0][2] - 1,
+                    "is_fragment": True,
+                }
+            )
+
+    _walk_tex(main_path, is_root=True)
+
+    # Default graphics path if not declared
+    if not graphics_paths:
+        for fallback in (tex_root / "figures", tex_root / "figs", tex_root / "images", tex_root):
+            if fallback.is_dir():
+                graphics_paths.append(fallback.resolve())
+                if fallback != tex_root:
+                    break
+
+    # Build figure source index
+    source_index = SourceIndex(config.figure_source_dirs, config.config_dir)
+
+    # Parse BibTeX entries
+    bib_entries: List[Dict[str, Any]] = []
+    seen_bib_keys: Set[str] = set()
+    for bpath in bib_files:
+        for entry in parse_bibtex_file(bpath):
+            if entry["key"] not in seen_bib_keys:
+                seen_bib_keys.add(entry["key"])
+                bib_entries.append(entry)
+
+    # Parse chapters, headings, figures, tables, equations, todos, cites, refs, prose
+    chapters: List[Dict[str, Any]] = []
+    figures: List[Dict[str, Any]] = []
+    tables: List[Dict[str, Any]] = []
+    todos: List[Dict[str, Any]] = []
+    prose_sentences: List[Dict[str, Any]] = []
+    refs_by_label: Dict[str, List[Dict[str, Any]]] = {}
+    all_cited_keys: Set[str] = set()
+    referenced_fig_paths: Set[Path] = set()
+    total_equations = 0
+    total_sections = 0
+
+    numbered_chapter_counter = 0
+    fig_counter_per_ch: Dict[int, int] = {}
+    tab_counter_per_ch: Dict[int, int] = {}
+
+    todo_pattern: Optional[re.Pattern[str]] = None
+    if config.todo_macros:
+        escaped = "|".join(re.escape(m) for m in config.todo_macros)
+        todo_pattern = re.compile(r"\\(" + escaped + r")(?![A-Za-z])")
+
+    for doc in ordered_docs:
+        rel_file = doc["rel_path"]
+        doc_path: Path = doc["path"]
+        text: str = doc["text"]
+        zone: str = doc["zone"]
+        line_offset: int = doc["line_offset"]
+
+        # Find all headings in this document with positions
+        headings: List[Dict[str, Any]] = []
+        for hm in HEADING_RE.finditer(text):
+            level = hm.group(1)
+            starred = bool(hm.group(2))
+            grp = extract_braced(text, hm.end() - 1)
+            if not grp:
+                continue
+            _, title_plain, _ = normalize_latex_inline(grp[0])
+            headings.append(
+                {
+                    "level": level,
+                    "starred": starred,
+                    "title": title_plain,
+                    "pos": hm.start(),
+                    "line": _line_number_at(text, hm.start()) + line_offset,
+                }
+            )
+            if level in ("section", "subsection", "subsubsection"):
+                total_sections += 1
+
+        # Determine chapter metadata for this file
+        ch_headings = [h for h in headings if h["level"] == "chapter"]
+        if ch_headings:
+            primary_ch = ch_headings[0]
+            is_numbered = (not primary_ch["starred"]) and zone == "mainmatter"
+            if is_numbered:
+                numbered_chapter_counter += 1
+                ch_num: Optional[int] = numbered_chapter_counter
+                ch_id = f"ch{numbered_chapter_counter:02d}"
+            else:
+                ch_num = None
+                ch_id = Path(rel_file).stem
+            ch_title = primary_ch["title"] or Path(rel_file).stem
+        else:
+            is_numbered = False
+            ch_num = None
+            ch_id = Path(rel_file).stem
+            ch_title = Path(rel_file).stem
+
+        def _section_at(pos: int) -> str:
+            sec = ch_title
+            for h in headings:
+                if h["pos"] <= pos and h["level"] in ("chapter", "section", "subsection"):
+                    sec = h["title"]
+            return sec
+
+        # Compute prose metrics and cites for this document
+        cleaned_prose = _clean_prose_text(text)
+        text_metrics = _count_text_metrics(cleaned_prose)
+
+        doc_cite_keys: List[str] = []
+        for cm in CITE_RE.finditer(text):
+            for k in cm.group(1).split(","):
+                key = k.strip()
+                if key:
+                    doc_cite_keys.append(key)
+                    all_cited_keys.add(key)
+
+        # Collect in-text \ref occurrences (outside \label)
+        for rm in REF_RE.finditer(text):
+            labels = [lbl.strip() for lbl in rm.group(1).split(",") if lbl.strip()]
+            line_no = _line_number_at(text, rm.start()) + line_offset
+            sec_title = _section_at(rm.start())
+            snippet = _extract_context_snippet(text, rm.start(), span_len=140)
+            for lbl in labels:
+                refs_by_label.setdefault(lbl, []).append(
+                    {
+                        "file": rel_file,
+                        "line": line_no,
+                        "chapter_id": ch_id,
+                        "chapter_num": ch_num,
+                        "chapter_title": ch_title,
+                        "section_title": sec_title,
+                        "snippet": snippet,
+                    }
+                )
+
+        # Collect todo_macros (skip macro definition lines)
+        if todo_pattern is not None:
+            for tm in todo_pattern.finditer(text):
+                line_start = text.rfind("\n", 0, tm.start()) + 1
+                line_end = text.find("\n", tm.start())
+                if line_end < 0:
+                    line_end = len(text)
+                line_str = text[line_start:line_end]
+                if MACRO_DEF_LINE_RE.search(line_str[: max(0, tm.start() - line_start)]):
+                    continue
+                cur = tm.end()
+                opt = extract_bracket(text, cur)
+                if opt:
+                    cur = opt[1]
+                grp = extract_braced(text, cur)
+                if not grp:
+                    continue
+                _, content_plain, _ = normalize_latex_inline(grp[0])
+                todos.append(
+                    {
+                        "id": f"todo-{len(todos) + 1}",
+                        "macro": tm.group(1),
+                        "text": content_plain,
+                        "raw": grp[0].strip(),
+                        "file": rel_file,
+                        "line": _line_number_at(text, tm.start()) + line_offset,
+                        "chapter_id": ch_id,
+                        "chapter_num": ch_num,
+                        "chapter_title": ch_title,
+                        "section_title": _section_at(tm.start()),
+                        "context": _extract_context_snippet(text, tm.start(), span_len=150),
+                    }
+                )
+
+        # Scan top-level environments in this document
+        doc_fig_count = 0
+        doc_tab_count = 0
+        doc_eq_count = 0
+        pos = 0
+        n = len(text)
+        while pos < n:
+            em = ENV_START_RE.search(text, pos)
+            if not em:
+                break
+            env_name = em.group(1)
+            end_bounds = _find_matching_env_end(text, env_name, em.end())
+            if end_bounds is None:
+                pos = em.end()
+                continue
+            body_end, env_end = end_bounds
+            env_block = text[em.start() : env_end]
+            env_body = text[em.end() : body_end]
+            line_no = _line_number_at(text, em.start()) + line_offset
+            sec_title = _section_at(em.start())
+
+            if env_name in ("figure", "figure*"):
+                doc_fig_count += 1
+                ch_key = ch_num or 0
+                fig_counter_per_ch[ch_key] = fig_counter_per_ch.get(ch_key, 0) + 1
+                fig_number = (
+                    f"{ch_num}-{fig_counter_per_ch[ch_key]}" if ch_num is not None else str(len(figures) + 1)
+                )
+                cap_zh, cap_en = _extract_caption_pair(env_body)
+                labels = [lm.group(1).strip() for lm in LABEL_RE.finditer(env_body)]
+                primary_label = labels[-1] if labels else ""
+
+                inc_matches = list(INCLUDEGRAPHICS_RE.finditer(env_body))
+                subcaps = _extract_subcaptions(env_body, len(inc_matches))
+                assets: List[Dict[str, Any]] = []
+                any_stale = False
+                any_source = False
+                for idx, im in enumerate(inc_matches):
+                    raw_target = im.group(2).strip()
+                    resolved_asset = asset_manager.resolve_figure_path(
+                        raw_target, doc_path.parent, graphics_paths, graphics_exts
+                    )
+                    if resolved_asset is not None:
+                        referenced_fig_paths.add(resolved_asset)
+                        meta = asset_manager.inspect_asset(resolved_asset)
+                        sources = source_index.match_asset(resolved_asset, meta.get("mtime", 0.0))
+                    else:
+                        meta = {
+                            "asset_id": "",
+                            "exists": False,
+                            "rel_path": raw_target,
+                            "filename": Path(raw_target).name,
+                            "ext": Path(raw_target).suffix.lower(),
+                            "width_pt": None,
+                            "height_pt": None,
+                            "width_mm": None,
+                            "height_mm": None,
+                            "aspect_ratio": None,
+                        }
+                        sources = []
+                    if sources:
+                        any_source = True
+                    if any(s["is_stale"] for s in sources):
+                        any_stale = True
+                    assets.append(
+                        {
+                            **meta,
+                            "index": idx,
+                            "raw_target": raw_target,
+                            "options": (im.group(1) or "").strip(),
+                            "subcaption": subcaps[idx] if idx < len(subcaps) else "",
+                            "sources": sources,
+                            "is_stale": any(s["is_stale"] for s in sources),
+                        }
+                    )
+
+                figures.append(
+                    {
+                        "id": f"fig-{len(figures) + 1}",
+                        "number": fig_number,
+                        "label": primary_label,
+                        "labels": labels,
+                        "caption_zh": cap_zh,
+                        "caption_en": cap_en,
+                        "file": rel_file,
+                        "line": line_no,
+                        "chapter_id": ch_id,
+                        "chapter_num": ch_num,
+                        "chapter_title": ch_title,
+                        "section_title": sec_title,
+                        "is_multi_image": len(assets) > 1,
+                        "asset_count": len(assets),
+                        "assets": assets,
+                        "has_source": any_source,
+                        "is_stale": any_stale,
+                        "refs": [],
+                    }
+                )
+            elif env_name in ("table", "table*", "sidewaystable", "sidewaystable*") or (
+                env_name == "longtable" and (r"\caption" in env_body or r"\bicaption" in env_body)
+            ):
+                doc_tab_count += 1
+                ch_key = ch_num or 0
+                tab_counter_per_ch[ch_key] = tab_counter_per_ch.get(ch_key, 0) + 1
+                tab_number = (
+                    f"{ch_num}-{tab_counter_per_ch[ch_key]}" if ch_num is not None else str(len(tables) + 1)
+                )
+                cap_zh, cap_en = _extract_caption_pair(env_body)
+                labels = [lm.group(1).strip() for lm in LABEL_RE.finditer(env_body)]
+                primary_label = labels[0] if labels else ""
+                parsed_tab = parse_latex_table(env_block)
+                tables.append(
+                    {
+                        "id": f"tab-{len(tables) + 1}",
+                        "number": tab_number,
+                        "label": primary_label,
+                        "labels": labels,
+                        "caption_zh": cap_zh,
+                        "caption_en": cap_en,
+                        "file": rel_file,
+                        "line": line_no,
+                        "chapter_id": ch_id,
+                        "chapter_num": ch_num,
+                        "chapter_title": ch_title,
+                        "section_title": sec_title,
+                        "raw_latex": env_block.strip(),
+                        "refs": [],
+                        **parsed_tab,
+                    }
+                )
+            elif env_name == "equation":
+                if r"\nonumber" not in env_body and r"\notag" not in env_body:
+                    doc_eq_count += 1
+                    total_equations += 1
+            elif env_name in ("align", "gather", "multline", "eqnarray"):
+                lines = env_body.split(r"\\")
+                numbered = sum(
+                    1 for ln in lines if ln.strip() and r"\nonumber" not in ln and r"\notag" not in ln
+                )
+                doc_eq_count += numbered
+                total_equations += numbered
+
+            pos = env_end
+
+        # Build prose sentence index for numeric/metric search
+        prose_text_no_floats = text
+        for env in ("figure", "figure*", "table", "table*", "sidewaystable", "sidewaystable*"):
+            prose_text_no_floats = re.sub(
+                r"\\begin\{" + re.escape(env) + r"\}.*?\\end\{" + re.escape(env) + r"\}",
+                lambda m: "\n" * m.group(0).count("\n"),
+                prose_text_no_floats,
+                flags=re.S,
+            )
+        for line_idx, raw_line in enumerate(prose_text_no_floats.splitlines(), start=1):
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith(r"\chapter") or stripped.startswith(r"\section"):
+                continue
+            cleaned_line = _clean_prose_text(stripped)
+            if len(cleaned_line) < 4:
+                continue
+            for sent in SENTENCE_SPLIT_RE.split(cleaned_line):
+                sent = sent.strip()
+                if len(sent) >= 4:
+                    prose_sentences.append(
+                        {
+                            "file": rel_file,
+                            "line": line_idx + line_offset,
+                            "chapter_id": ch_id,
+                            "chapter_num": ch_num,
+                            "chapter_title": ch_title,
+                            "text": sent,
+                            "numbers": extract_numeric_tokens(sent),
+                        }
+                    )
+
+        # Record chapter entry (group mainmatter/frontmatter docs cleanly)
+        budget = _match_budget(config.chapter_budgets, rel_file)
+        if not doc["is_fragment"] or ch_headings or text_metrics["total_chars"] > 0:
+            char_k = max(text_metrics["total_chars"] / 1000.0, 0.1)
+            chapters.append(
+                {
+                    "id": ch_id,
+                    "number": ch_num,
+                    "is_numbered": is_numbered,
+                    "zone": zone,
+                    "title": ch_title,
+                    "file": rel_file,
+                    "section_count": sum(1 for h in headings if h["level"] in ("section", "subsection", "subsubsection")),
+                    "char_count": text_metrics["total_chars"],
+                    "cjk_chars": text_metrics["cjk_chars"],
+                    "latin_words": text_metrics["latin_words"],
+                    "word_equiv": text_metrics["word_equiv"],
+                    "figure_count": doc_fig_count,
+                    "table_count": doc_tab_count,
+                    "equation_count": doc_eq_count,
+                    "cite_count": len(doc_cite_keys),
+                    "unique_cite_count": len(set(doc_cite_keys)),
+                    "figure_density_per_10k": round(doc_fig_count / char_k * 10, 2),
+                    "table_density_per_10k": round(doc_tab_count / char_k * 10, 2),
+                    "cite_density_per_10k": round(len(doc_cite_keys) / char_k * 10, 2),
+                    "budget": {
+                        "min_chars": budget.min_chars,
+                        "max_chars": budget.max_chars,
+                    }
+                    if budget
+                    else None,
+                }
+            )
+
+    # Attach cross-reference contexts to figures and tables
+    for fig in figures:
+        merged_refs: List[Dict[str, Any]] = []
+        seen_ref_keys: Set[Tuple[str, int]] = set()
+        for lbl in fig["labels"]:
+            for r in refs_by_label.get(lbl, []):
+                k = (r["file"], r["line"])
+                if k not in seen_ref_keys:
+                    seen_ref_keys.add(k)
+                    merged_refs.append(r)
+        fig["refs"] = merged_refs
+        fig["ref_count"] = len(merged_refs)
+
+    for tab in tables:
+        merged_refs = []
+        seen_ref_keys = set()
+        for lbl in tab["labels"]:
+            for r in refs_by_label.get(lbl, []):
+                k = (r["file"], r["line"])
+                if k not in seen_ref_keys:
+                    seen_ref_keys.add(k)
+                    merged_refs.append(r)
+        tab["refs"] = merged_refs
+        tab["ref_count"] = len(merged_refs)
+
+    # Orphan figures
+    orphans = asset_manager.find_orphan_figures(referenced_fig_paths, graphics_paths)
+
+    # Bib summary
+    defined_bib_keys = {e["key"] for e in bib_entries}
+    uncited_keys = sorted(defined_bib_keys - all_cited_keys)
+    missing_bib_keys = sorted(all_cited_keys - defined_bib_keys)
+
+    total_chars = sum(c["char_count"] for c in chapters if c["zone"] == "mainmatter") or sum(
+        c["char_count"] for c in chapters
+    )
+    total_cjk = sum(c["cjk_chars"] for c in chapters if c["zone"] == "mainmatter") or sum(
+        c["cjk_chars"] for c in chapters
+    )
+    stale_fig_count = sum(1 for f in figures if f["is_stale"])
+    multi_fig_count = sum(1 for f in figures if f["is_multi_image"])
+
+    return {
+        "project": config.to_public_dict(),
+        "summary": {
+            "tex_file_count": len(visited_tex),
+            "chapter_count": sum(1 for c in chapters if c["is_numbered"]),
+            "section_count": total_sections,
+            "total_chars": total_chars,
+            "total_cjk_chars": total_cjk,
+            "figure_count": len(figures),
+            "figure_asset_count": sum(f["asset_count"] for f in figures),
+            "multi_image_figure_count": multi_fig_count,
+            "orphan_figure_count": len(orphans),
+            "stale_figure_count": stale_fig_count,
+            "table_count": len(tables),
+            "complex_table_count": sum(1 for t in tables if t["has_complex_macros"]),
+            "equation_count": total_equations,
+            "bib_entry_count": len(bib_entries),
+            "cited_bib_count": len(all_cited_keys & defined_bib_keys),
+            "uncited_bib_count": len(uncited_keys),
+            "missing_cite_count": len(missing_bib_keys),
+            "todo_count": len(todos),
+        },
+        "chapters": chapters,
+        "figures": figures,
+        "orphan_figures": orphans,
+        "tables": tables,
+        "todos": todos,
+        "bib": {
+            "entry_count": len(bib_entries),
+            "cited_count": len(all_cited_keys & defined_bib_keys),
+            "uncited_keys": uncited_keys,
+            "missing_keys": missing_bib_keys,
+            "entries": bib_entries,
+        },
+        "prose_sentences": prose_sentences,
+        "watched_files": [str(p) for p in visited_tex + bib_files],
+        "graphics_paths": [str(p) for p in graphics_paths],
+    }
+
+
+def search_thesis_numbers_and_text(
+    snapshot: Dict[str, Any],
+    query: str,
+    scope: str = "all",
+    limit: int = 200,
+) -> Dict[str, Any]:
+    """Search across table cells and prose sentences for numeric values or keywords."""
+    q = query.strip()
+    if not q:
+        return {"query": "", "scope": scope, "table_hits": [], "prose_hits": [], "total_hits": 0}
+
+    q_lower = q.lower()
+    table_hits: List[Dict[str, Any]] = []
+    prose_hits: List[Dict[str, Any]] = []
+
+    if scope in ("all", "tables"):
+        for tab in snapshot.get("tables", []):
+            for cell in tab.get("plain_cells", []):
+                if q_lower in cell["text"].lower():
+                    table_hits.append(
+                        {
+                            "table_id": tab["id"],
+                            "table_number": tab["number"],
+                            "table_label": tab["label"],
+                            "caption_zh": tab["caption_zh"],
+                            "caption_en": tab["caption_en"],
+                            "chapter_id": tab["chapter_id"],
+                            "chapter_title": tab["chapter_title"],
+                            "file": tab["file"],
+                            "line": tab["line"],
+                            "row": cell["row"],
+                            "col": cell["col"],
+                            "is_header": cell["is_header"],
+                            "cell_text": cell["text"],
+                        }
+                    )
+                    if len(table_hits) >= limit:
+                        break
+            if len(table_hits) >= limit:
+                break
+
+    if scope in ("all", "prose"):
+        for sent in snapshot.get("prose_sentences", []):
+            if q_lower in sent["text"].lower():
+                prose_hits.append(
+                    {
+                        "file": sent["file"],
+                        "line": sent["line"],
+                        "chapter_id": sent["chapter_id"],
+                        "chapter_num": sent["chapter_num"],
+                        "chapter_title": sent["chapter_title"],
+                        "text": sent["text"],
+                    }
+                )
+                if len(prose_hits) >= limit:
+                    break
+
+    return {
+        "query": q,
+        "scope": scope,
+        "table_hits": table_hits,
+        "prose_hits": prose_hits,
+        "total_hits": len(table_hits) + len(prose_hits),
+    }
