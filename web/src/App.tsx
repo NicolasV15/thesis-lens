@@ -4,12 +4,14 @@ import {
   fetchCitations,
   fetchEvolution,
   fetchFigures,
+  fetchGraph,
   fetchOverview,
   fetchTables,
 } from "./api";
 import { AnalyticsView } from "./components/AnalyticsView";
 import { CitationEvolutionView } from "./components/CitationEvolutionView";
 import { FigureView } from "./components/FigureView";
+import { GraphView } from "./components/GraphView";
 import { OverviewView } from "./components/OverviewView";
 import { TableView } from "./components/TableView";
 import type {
@@ -17,11 +19,12 @@ import type {
   CitationsResponse,
   EvolutionResponse,
   FiguresResponse,
+  GraphResponse,
   OverviewResponse,
   TablesResponse,
 } from "./types";
 
-type ActiveView = "overview" | "figures" | "tables" | "analytics" | "citations";
+type ActiveView = "overview" | "figures" | "tables" | "analytics" | "citations" | "graph";
 
 export function App() {
   const [view, setView] = useState<ActiveView>("overview");
@@ -32,6 +35,7 @@ export function App() {
   const [analyticsScope, setAnalyticsScope] = useState("all");
   const [citations, setCitations] = useState<CitationsResponse | null>(null);
   const [evolution, setEvolution] = useState<EvolutionResponse | null>(null);
+  const [graph, setGraph] = useState<GraphResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [sseState, setSseState] = useState<"connecting" | "live" | "offline">("connecting");
@@ -73,6 +77,15 @@ export function App() {
     }
   }, []);
 
+  const loadGraph = useCallback(async () => {
+    try {
+      const res = await fetchGraph();
+      setGraph(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
   useEffect(() => {
     void loadCore(false);
   }, [loadCore]);
@@ -82,8 +95,10 @@ export function App() {
       void loadAnalytics(analyticsScope);
     } else if (view === "citations") {
       void loadCitationsAndEvolution();
+    } else if (view === "graph") {
+      void loadGraph();
     }
-  }, [view, analyticsScope, overview?.revision, loadAnalytics, loadCitationsAndEvolution]);
+  }, [view, analyticsScope, overview?.revision, loadAnalytics, loadCitationsAndEvolution, loadGraph]);
 
   useEffect(() => {
     const es = new EventSource("/api/events");
@@ -122,14 +137,14 @@ export function App() {
             aria-current={view === "figures" ? "page" : undefined}
             onClick={() => setView("figures")}
           >
-            图库与对比{s ? ` (${s.figure_count})` : ""}
+            图库{s ? ` (${s.figure_count})` : ""}
           </button>
           <button
             type="button"
             aria-current={view === "tables" ? "page" : undefined}
             onClick={() => setView("tables")}
           >
-            表格与数值{s ? ` (${s.table_count})` : ""}
+            表格{s ? ` (${s.table_count})` : ""}
           </button>
           <button
             type="button"
@@ -145,11 +160,18 @@ export function App() {
           >
             引文与演化{s ? ` (${s.bib_entry_count})` : ""}
           </button>
+          <button
+            type="button"
+            aria-current={view === "graph" ? "page" : undefined}
+            onClick={() => setView("graph")}
+          >
+            引用图谱
+          </button>
         </nav>
 
         <div className="topbar-right">
           <span className={`sse-dot sse-${sseState}`} title={`SSE: ${sseState}`}>
-            {sseState === "live" ? "实时监听" : sseState === "connecting" ? "连接中" : "已断开"}
+            {sseState === "live" ? "实时" : sseState === "connecting" ? "连接中" : "断开"}
           </span>
           <button type="button" className="btn-secondary small" onClick={() => void loadCore(true)}>
             刷新
@@ -183,6 +205,12 @@ export function App() {
                 <CitationEvolutionView citations={citations} evolution={evolution} />
               ) : (
                 <div className="empty-inline">正在加载引文与 Git 演化数据…</div>
+              ))}
+            {view === "graph" &&
+              (graph ? (
+                <GraphView data={graph} />
+              ) : (
+                <div className="empty-inline">正在构建交叉引用图谱…</div>
               ))}
           </>
         )}

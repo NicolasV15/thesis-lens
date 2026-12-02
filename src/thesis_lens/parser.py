@@ -27,7 +27,7 @@ HEADING_RE = re.compile(r"\\(chapter|section|subsection|subsubsection)(\*?)(?:\[
 ENV_START_RE = re.compile(r"\\begin\{(figure\*?|table\*?|sidewaystable\*?|longtable|equation|align|gather|multline|eqnarray)\}")
 INCLUDEGRAPHICS_RE = re.compile(r"\\includegraphics(?:\[([^\]]*)\])?\s*\{([^}]+)\}")
 LABEL_RE = re.compile(r"\\label\s*\{([^}]+)\}")
-REF_RE = re.compile(r"\\(?:ref|autoref|cref|Cref|eqref|pageref)\s*\{([^}]+)\}")
+REF_RE = re.compile(r"\\(ref|autoref|cref|Cref|eqref|pageref)\s*\{([^}]+)\}")
 CITE_RE = re.compile(r"\\(?:[a-zA-Z]*cite[a-zA-Z]*)\*?(?:\[[^\]]*\]){0,2}\s*\{([^}]+)\}")
 MACRO_DEF_LINE_RE = re.compile(
     r"\\(?:new|renew|provide)command\*?|\\DeclareRobustCommand\*?|\\def\b|\\let\b"
@@ -154,8 +154,16 @@ def _clean_prose_text(raw: str) -> str:
     # Remove figure/table/equation blocks before counting prose
     for env in ("figure", "figure*", "table", "table*", "sidewaystable", "sidewaystable*", "equation", "equation*", "align", "align*", "gather", "gather*", "lstlisting", "verbatim"):
         s = re.sub(r"\\begin\{" + re.escape(env) + r"\}.*?\\end\{" + re.escape(env) + r"\}", " ", s, flags=re.S)
-    # Remove labels and formatting declarations
-    s = re.sub(r"\\(?:label|centering|vspace|hspace|noindent|clearpage|newpage|tableofcontents|listoffigures|listoftables|maketitle|copyrightpage|frontmatter|mainmatter|backmatter|printbibliography)\*?(?:\[[^\]]*\])?(?:\{[^}]*\})?", " ", s)
+    # Remove environment begin/end wrappers so env names like enumerate/itemize/minipage never leak into prose
+    s = re.sub(r"\\begin\{[A-Za-z0-9*_-]+\}(?:\[[^\]]*\])?(?:\{[^}]*\})?", " ", s)
+    s = re.sub(r"\\end\{[A-Za-z0-9*_-]+\}", " ", s)
+    # Remove cross-reference, label, citation, and formatting declarations with their key arguments
+    s = re.sub(
+        r"\\(?:label|ref|eqref|autoref|cref|Cref|pageref|[a-zA-Z]*cite[a-zA-Z]*)\*?(?:\[[^\]]*\]){0,2}\s*\{[^}]*\}",
+        " ",
+        s,
+    )
+    s = re.sub(r"\\(?:centering|vspace|hspace|noindent|clearpage|newpage|tableofcontents|listoffigures|listoftables|maketitle|copyrightpage|frontmatter|mainmatter|backmatter|printbibliography|item)\*?(?:\[[^\]]*\])?(?:\{[^}]*\})?", " ", s)
     _, plain, _ = normalize_latex_inline(s)
     # Remove remaining lone commands like \chapter{...} wrappers safely via lambda
     plain = re.sub(
@@ -488,6 +496,8 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
     prose_sentences: List[Dict[str, Any]] = []
     paragraphs: List[Dict[str, Any]] = []
     cite_events: List[Dict[str, Any]] = []
+    labels_defined: List[Dict[str, Any]] = []
+    ref_events: List[Dict[str, Any]] = []
     refs_by_label: Dict[str, List[Dict[str, Any]]] = {}
     all_cited_keys: Set[str] = set()
     referenced_fig_paths: Set[Path] = set()
@@ -497,6 +507,7 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
     numbered_chapter_counter = 0
     fig_counter_per_ch: Dict[int, int] = {}
     tab_counter_per_ch: Dict[int, int] = {}
+    eq_counter_per_ch: Dict[int, int] = {}
 
     todo_pattern: Optional[re.Pattern[str]] = None
     if config.todo_macros:
@@ -582,22 +593,25 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
 
         # Collect in-text \ref occurrences (outside \label)
         for rm in REF_RE.finditer(text):
-            labels = [lbl.strip() for lbl in rm.group(1).split(",") if lbl.strip()]
+            ref_cmd = rm.group(1)
+            labels = [lbl.strip() for lbl in rm.group(2).split(",") if lbl.strip()]
             line_no = _line_number_at(text, rm.start()) + line_offset
             sec_title = _section_at(rm.start())
             snippet, _ = _extract_context_snippet(text, rm.start(), span_len=140)
             for lbl in labels:
-                refs_by_label.setdefault(lbl, []).append(
-                    {
-                        "file": rel_file,
-                        "line": line_no,
-                        "chapter_id": ch_id,
-                        "chapter_num": ch_num,
-                        "chapter_title": ch_title,
-                        "section_title": sec_title,
-                        "snippet": snippet,
-                    }
-                )
+                ref_rec = {
+                    "target": lbl,
+                    "cmd": ref_cmd,
+                    "file": rel_file,
+                    "line": line_no,
+                    "chapter_id": ch_id,
+                    "chapter_num": ch_num,
+                    "chapter_title": ch_title,
+                    "section_title": sec_title,
+                    "snippet": snippet,
+                }
+                ref_events.append(ref_rec)
+                refs_by_label.setdefault(lbl, []).append(ref_rec)
 
         # Collect todo_macros (skip macro definition lines)
         if todo_pattern is not None:
@@ -640,6 +654,7 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
         doc_fig_count = 0
         doc_tab_count = 0
         doc_eq_count = 0
+        env_label_spans: List[Tuple[int, int]] = []
         pos = 0
         n = len(text)
         while pos < n:
@@ -652,6 +667,7 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                 pos = em.end()
                 continue
             body_end, env_end = end_bounds
+            env_label_spans.append((em.start(), env_end))
             env_block = text[em.start() : env_end]
             env_body = text[em.end() : body_end]
             line_no = _line_number_at(text, em.start()) + line_offset
@@ -667,6 +683,23 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                 cap_zh, cap_en, cap_zh_segs, cap_en_segs = _extract_caption_pair(env_body)
                 labels = [lm.group(1).strip() for lm in LABEL_RE.finditer(env_body)]
                 primary_label = labels[-1] if labels else ""
+                for lm in LABEL_RE.finditer(env_body):
+                    lbl_key = lm.group(1).strip()
+                    if lbl_key:
+                        labels_defined.append(
+                            {
+                                "label": lbl_key,
+                                "kind": "figure",
+                                "number": fig_number,
+                                "title": cap_zh or cap_en or f"图 {fig_number}",
+                                "file": rel_file,
+                                "line": _line_number_at(text, em.end() + lm.start()) + line_offset,
+                                "chapter_id": ch_id,
+                                "chapter_num": ch_num,
+                                "chapter_title": ch_title,
+                                "section_title": sec_title,
+                            }
+                        )
 
                 inc_matches = list(INCLUDEGRAPHICS_RE.finditer(env_body))
                 subcaps = _extract_subcaptions(env_body, len(inc_matches))
@@ -748,6 +781,23 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                 cap_zh, cap_en, cap_zh_segs, cap_en_segs = _extract_caption_pair(env_body)
                 labels = [lm.group(1).strip() for lm in LABEL_RE.finditer(env_body)]
                 primary_label = labels[0] if labels else ""
+                for lm in LABEL_RE.finditer(env_body):
+                    lbl_key = lm.group(1).strip()
+                    if lbl_key:
+                        labels_defined.append(
+                            {
+                                "label": lbl_key,
+                                "kind": "table",
+                                "number": tab_number,
+                                "title": cap_zh or cap_en or f"表 {tab_number}",
+                                "file": rel_file,
+                                "line": _line_number_at(text, em.end() + lm.start()) + line_offset,
+                                "chapter_id": ch_id,
+                                "chapter_num": ch_num,
+                                "chapter_title": ch_title,
+                                "section_title": sec_title,
+                            }
+                        )
                 parsed_tab = parse_latex_table(env_block)
                 tables.append(
                     {
@@ -774,6 +824,28 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                 if r"\nonumber" not in env_body and r"\notag" not in env_body:
                     doc_eq_count += 1
                     total_equations += 1
+                    ch_key = ch_num or 0
+                    eq_counter_per_ch[ch_key] = eq_counter_per_ch.get(ch_key, 0) + 1
+                    eq_number = f"{ch_num}-{eq_counter_per_ch[ch_key]}" if ch_num is not None else str(total_equations)
+                else:
+                    eq_number = ""
+                for lm in LABEL_RE.finditer(env_body):
+                    lbl_key = lm.group(1).strip()
+                    if lbl_key:
+                        labels_defined.append(
+                            {
+                                "label": lbl_key,
+                                "kind": "equation",
+                                "number": eq_number,
+                                "title": f"式 ({eq_number})" if eq_number else sec_title,
+                                "file": rel_file,
+                                "line": _line_number_at(text, em.end() + lm.start()) + line_offset,
+                                "chapter_id": ch_id,
+                                "chapter_num": ch_num,
+                                "chapter_title": ch_title,
+                                "section_title": sec_title,
+                            }
+                        )
             elif env_name in ("align", "gather", "multline", "eqnarray"):
                 lines = env_body.split(r"\\")
                 numbered = sum(
@@ -781,8 +853,73 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                 )
                 doc_eq_count += numbered
                 total_equations += numbered
+                ch_key = ch_num or 0
+                for lm in LABEL_RE.finditer(env_body):
+                    lbl_key = lm.group(1).strip()
+                    if lbl_key:
+                        eq_counter_per_ch[ch_key] = eq_counter_per_ch.get(ch_key, 0) + 1
+                        eq_number = f"{ch_num}-{eq_counter_per_ch[ch_key]}" if ch_num is not None else str(total_equations)
+                        labels_defined.append(
+                            {
+                                "label": lbl_key,
+                                "kind": "equation",
+                                "number": eq_number,
+                                "title": f"式 ({eq_number})",
+                                "file": rel_file,
+                                "line": _line_number_at(text, em.end() + lm.start()) + line_offset,
+                                "chapter_id": ch_id,
+                                "chapter_num": ch_num,
+                                "chapter_title": ch_title,
+                                "section_title": sec_title,
+                            }
+                        )
 
             pos = env_end
+
+        # Collect non-environment labels (chapter / section / subsection / other)
+        for lm in LABEL_RE.finditer(text):
+            lpos = lm.start()
+            if any(s <= lpos < e for s, e in env_label_spans):
+                continue
+            lbl_key = lm.group(1).strip()
+            if not lbl_key:
+                continue
+            # Find closest preceding heading
+            nearest_h: Optional[Dict[str, Any]] = None
+            for h in headings:
+                if h["pos"] <= lpos:
+                    nearest_h = h
+                else:
+                    break
+            low = lbl_key.lower()
+            if low.startswith(("fig:", "fig_")):
+                kind = "figure"
+            elif low.startswith(("tab:", "tab_", "tbl:")):
+                kind = "table"
+            elif low.startswith(("eq:", "eq_", "eqn:")):
+                kind = "equation"
+            elif low.startswith(("chap:", "ch:", "chapter:")) or (nearest_h and nearest_h["level"] == "chapter"):
+                kind = "chapter"
+            elif low.startswith(("sec:", "subsec:", "ss:", "ssec:")) or (
+                nearest_h and nearest_h["level"] in ("section", "subsection", "subsubsection")
+            ):
+                kind = "section"
+            else:
+                kind = "other"
+            labels_defined.append(
+                {
+                    "label": lbl_key,
+                    "kind": kind,
+                    "number": str(ch_num) if (kind == "chapter" and ch_num is not None) else "",
+                    "title": (nearest_h["title"] if nearest_h else ch_title) or lbl_key,
+                    "file": rel_file,
+                    "line": _line_number_at(text, lpos) + line_offset,
+                    "chapter_id": ch_id,
+                    "chapter_num": ch_num,
+                    "chapter_title": ch_title,
+                    "section_title": _section_at(lpos),
+                }
+            )
 
         # Build prose sentence index and paragraph records (for search & analytics)
         prose_text_no_floats = text
@@ -984,6 +1121,8 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
         "prose_sentences": prose_sentences,
         "paragraphs": paragraphs,
         "cite_events": cite_events,
+        "labels_defined": labels_defined,
+        "ref_events": ref_events,
         "watched_files": [str(p) for p in visited_tex + bib_files],
         "graphics_paths": [str(p) for p in graphics_paths],
     }

@@ -1,20 +1,35 @@
 # thesis-lens
 
-Read-only local dynamic aggregation and inspection workbench for multi-chapter LaTeX theses.
+**Read-only local dynamic aggregation and inspection workbench for multi-chapter LaTeX theses.**
 
-面向多章节 LaTeX 学位论文的本地纯只读动态聚合与核查工作台。
+**面向多章节 LaTeX 学位论文的本地纯只读动态聚合与核查工作台。**
 
 ---
 
-## Key Capabilities / 核心能力
+## Architecture / 架构与只读边界
 
-- **Strict Read-Only Boundary / 严格只读边界**: Never writes files into the target LaTeX repository. All `pdftoppm` renders and metadata caches live under `~/.cache/thesis-lens/<hash>/`. HTTP server exposes only `GET`/`HEAD` endpoints (no compile or write triggers).
-- **Overview & Health Dashboard / 总览与健康度看板**: Chapter character counts vs configurable `chapter_budgets`, figure/table/citation density, configurable `todo_macros` (`\pendingdata`, `\todo`) with file/line/context, and declarative read-only `external_checks`.
-- **Figure Gallery & 2–4 Side-by-Side Compare / 全局图库与 2–4 图同步并排对比台**: Incremental `180 dpi` gallery thumbnails and `300 dpi` compare/detail renders via `pdftoppm`, `pdfinfo` physical dimensions (`pt`/`mm`) and aspect ratio, synchronized zoom & pan across 2–4 figures (`fit-width`, `fit-height`, `physical-scale`), bilingual `\bicaption`/`\caption`, in-text `\ref` contexts, `.py`/`.svg` source attribution, stale export detection, and orphan figure detection.
-- **Table Explorer, 2-Table Compare & Numeric Search / 全局表格聚合、双表对照与全书数值检索**: Structured parser for `tabular`/`tabularx`/`booktabs`/`\multicolumn`/`\multirow` + `siunitx` + KaTeX math rendering, honest fallback badge + raw LaTeX toggle, 2-table side-by-side/stacked compare, and unified numeric/metric search across both table cells and prose sentences.
-- **Text Analytics, Word Cloud & KWIC / 文本诊断、交互式词云与 KWIC**: Bilingual tokenization (`jieba` + auto-loaded `custom_dict_files` with deterministic no-`jieba` fallback), scope switcher (full text / abstract / chapter), clickable word cloud linked to per-chapter frequency bars and KWIC sentences, chapter TF-IDF terms, cross-chapter cosine similarity matrix, n-gram repetition detector, paragraph length distribution, and acronym lifecycle checks.
-- **Citation Ecology & Git Evolution / 引文分析与 Git 演进**: BibTeX publication year histogram, chapter-vs-reference citation heatmap, uncited and undefined `\cite` diagnostics, plus read-only `git log` evolution curves tracking character scale, figures, and tables across commits.
-- **Live SSE Reload / 实时增量刷新**: Watches target `.tex`, `.bib`, figure assets, and figure source directories, pushing SSE reload events (`GET /api/events`) to the browser automatically.
+```text
+Target LaTeX Repo (.tex, .bib, figures/, .git)  ──(read-only)──▶  thesis-lens Python Engine
+Optional thesis-lens.yaml + read-only checks    ───────────────▶  (parser / analytics / graph / git)
+                                                                         │
+                                                                         ├──▶ External Cache (~/.cache/thesis-lens/<hash>/)
+                                                                         └──▶ Local HTTP + SSE (127.0.0.1:18180) ──▶ React 19 SPA
+```
+
+- **Zero Writes to Target Repo / 目标仓库零写入**: All `pdftoppm` renders and metadata caches are stored externally under `~/.cache/thesis-lens/<hash>/`.
+- **Strict Read-Only HTTP API / 严格只读接口**: Only `GET` and `HEAD` are accepted (`POST`/`PUT`/`DELETE`/`PATCH` return `405 Method Not Allowed`). No LaTeX compile triggers or arbitrary command inputs exist in the UI.
+- **Declarative Decoupling / 声明式解耦**: Works zero-config on standard multi-chapter LaTeX layouts (`\input`/`\include`/`\graphicspath`/`\addbibresource`/`\bibliography`), or with an optional `thesis-lens.yaml` for budgets, figure source directories, custom dictionaries, and read-only external checks.
+
+---
+
+## Six Views / 六大功能视图
+
+1. **Overview（总览）**: Core scale metrics (characters, chapters, sections, figures, tables, numbered equations, BibTeX entries, pending macros), chapter character count vs `chapter_budgets` progress bars, figure/table/citation density, configurable `todo_macros` list (`\pendingdata`, `\todo`) with rendered context, and declarative read-only `external_checks`.
+2. **Figures & Compare（图库与对比）**: Incremental `180 dpi` gallery thumbnails and `300 dpi` detail/compare renders via `pdftoppm`, `pdfinfo` physical dimensions (`pt`/`mm`) and aspect ratio, interactive **2–4 figure side-by-side compare workbench** with synchronized pan & zoom (`fit-width`, `fit-height`, `physical-scale`), bilingual `\bicaption`/`\caption`, in-text `\ref` contexts, `.py`/`.svg` source attribution, stale export detection, and orphan figure listing.
+3. **Tables & Numeric Search（表格与数值）**: Structured parser for `tabular`/`tabularx`/`tabulary`/`longtable` + `booktabs` + `\multicolumn`/`\multirow` + `siunitx` + KaTeX math rendering, honest `complex macro` fallback badge with Raw LaTeX toggle, **2-table side-by-side/stacked compare**, and unified numeric/metric search across both table cells and prose sentences.
+4. **Text & Word Cloud（文本与词云）**: Bilingual tokenization (`jieba` + auto-loaded `custom_dict_files`/`nomenclature.tex` with deterministic no-`jieba` fallback), scope switcher (full text / abstract / chapter), clickable word cloud linked to per-chapter bar chart and KWIC sentences, chapter TF-IDF distinctive terms, cross-chapter cosine similarity matrix, n-gram repetition detector, paragraph length histogram & long-paragraph flags, and acronym lifecycle diagnostics.
+5. **Citations & Evolution（引文与演化）**: BibTeX publication year distribution (recent 10-year default + full-range toggle), chapter-by-year recency matrix, top-reference × chapter citation heatmap, zero-citation redundant entries and undefined `\cite` key diagnostics, plus read-only `git log` evolution curves tracking character scale, figures, and tables across commits.
+6. **Reference Graph（引用图谱）**: Directed `\label` ↔ `\ref`/`\eqref`/`\autoref`/`\pageref` dependency graph across chapters, interactive SVG chapter-flow diagram with kind filters (`fig`/`tab`/`eq`/`sec`), node inspector showing incoming & outgoing reference contexts, and orphan-label / dangling-ref audit tables.
 
 ---
 
@@ -22,33 +37,34 @@ Read-only local dynamic aggregation and inspection workbench for multi-chapter L
 
 - Python `>= 3.9`
 - Poppler utilities (`pdftoppm`, `pdfinfo`) for PDF figure inspection and rendering
-- Node.js `>= 18` + `pnpm` (only needed when rebuilding the frontend SPA in `web/`)
+- Node.js `>= 18` and `pnpm` (to build the frontend SPA in `web/`)
+- `git` (optional; enables the Git evolution curve when the target thesis is a Git repository)
 
 ---
 
 ## Quick Start / 快速开始
 
 ```bash
-# 1. Create isolated Python virtual environment and install thesis-lens
+# 1. Create an isolated virtual environment and install with Chinese NLP support
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+.venv/bin/pip install -e ".[nlp]"
 
-# 2. Build the frontend SPA
-pnpm --dir web install
+# 2. Build the frontend SPA (served directly by thesis-lens)
+pnpm --dir web install --frozen-lockfile
 pnpm --dir web build
 
-# 3. Try on the bundled synthetic bilingual demo thesis
+# 3. Launch against the bundled synthetic bilingual demo thesis
 .venv/bin/thesis-lens serve --config examples/demo_thesis/thesis-lens.yaml
 # Open http://127.0.0.1:18180
 ```
 
-Zero-config mode on any standard LaTeX thesis directory:
+Zero-config launch on any standard LaTeX thesis directory:
 
 ```bash
-.venv/bin/thesis-lens serve --root /path/to/your/latex/thesis --host 127.0.0.1 --port 18180
+.venv/bin/thesis-lens serve --root /path/to/latex/thesis --host 127.0.0.1 --port 18180
 ```
 
-Headless CLI inspection:
+Headless CLI inspection (useful in scripts or CI):
 
 ```bash
 .venv/bin/thesis-lens inspect --config examples/demo_thesis/thesis-lens.yaml --render-all --run-checks
@@ -56,31 +72,59 @@ Headless CLI inspection:
 
 ---
 
-## Configuration (`thesis-lens.yaml`) / 声明式配置
-
-Place an optional `thesis-lens.yaml` next to (or pointing to) your thesis directory:
+## Configuration Reference (`thesis-lens.yaml`) / 声明式配置参考
 
 ```yaml
 project:
-  name: "My Thesis Workspace"
-  tex_root: "thesis"
-  main_tex: "main.tex"
-  figure_source_dirs:
+  name: "Demo Acoustic Metasurface Thesis"
+  tex_root: "thesis"                    # Relative to this YAML file or absolute path
+  main_tex: "main.tex"                  # Entrypoint .tex file inside tex_root
+  figure_source_dirs:                   # Optional directories containing .py/.svg figure sources
     - "figure_sources"
-  todo_macros: ["pendingdata", "todo", "TODO"]
-  chapter_budgets:
-    ch01_intro.tex: { min_chars: 8000, max_chars: 12000 }
-  external_checks:
-    - name: "Static Sanity Check"
+  todo_macros:                          # Macros tracked in Overview pending-slot panel
+    - "pendingdata"
+    - "todo"
+  custom_dict_files:                    # Optional nomenclature.tex / terminology.md for NLP & acronyms
+    - "thesis/contents/nomenclature.tex"
+  chapter_budgets:                      # Optional character budget bands per chapter file
+    ch01_intro.tex:
+      min_chars: 400
+      max_chars: 1200
+  external_checks:                      # Optional read-only CLI checks (shell=False, JSON or text stdout)
+    - name: "Demo Static Sanity Check"
       cmd: ["python3", "scripts/demo_check.py", "--json"]
+      timeout: 60
 ```
 
 ---
 
-## Development & Tests / 开发与测试
+## Read-Only REST & SSE API
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/health` | Server health, version, revision, and read-only status |
+| `GET` | `/api/overview` | Project summary, chapters, budgets, densities, and pending macros |
+| `GET` | `/api/figures` | Parsed figures, physical dims, refs, source attributions, and orphan files |
+| `GET` | `/api/figures/image?asset_id=...&dpi=180\|300` | Cached PNG render or raster figure image |
+| `GET` | `/api/tables` | Parsed tables with spans, KaTeX segments, complex-macro flags, and raw LaTeX |
+| `GET` | `/api/search?q=...&scope=all\|tables\|prose` | Normalized numeric & keyword search across tables and prose |
+| `GET` | `/api/checks?refresh=0\|1` | Cached or freshly executed declarative read-only external checks |
+| `GET` | `/api/analytics?scope=all\|abstract\|<ch>` | Word cloud, TF-IDF, cosine similarity, n-grams, paragraphs, and acronyms |
+| `GET` | `/api/kwic?word=...&scope=...` | Per-chapter term frequency and KWIC in-context sentences |
+| `GET` | `/api/citations` | BibTeX year distribution, chapter heatmaps, uncited & missing keys |
+| `GET` | `/api/evolution` | Read-only Git commit history tracking chars, figures, and tables |
+| `GET` | `/api/graph` | Cross-reference `\label` ↔ `\ref` dependency graph, orphan labels, and dangling refs |
+| `GET` | `/api/events` | Server-Sent Events stream (`ready`, `reload`) triggered on target file changes |
+
+---
+
+## Bundled Demo & Tests / 内置样例与测试
+
+`examples/demo_thesis/` is a fully synthetic bilingual (ZH+EN) multi-chapter LaTeX fixture containing vector PDF figures, a multi-panel figure, an orphan PDF, `.py`/`.svg` figure sources, `booktabs`/`\multicolumn`/`\multirow`/`siunitx` tables, equations, BibTeX entries, `nomenclature.tex`, and sample pending macros.
 
 ```bash
-.venv/bin/pytest tests/
+.venv/bin/pip install -e ".[dev,nlp]"
+.venv/bin/pytest -v tests/
 pnpm --dir web build
 ```
 

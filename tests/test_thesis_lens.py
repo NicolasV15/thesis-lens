@@ -19,6 +19,7 @@ from thesis_lens.analytics import compute_analytics, compute_citation_analytics,
 from thesis_lens.checks import run_external_checks
 from thesis_lens.config import load_config
 from thesis_lens.git_history import compute_git_evolution
+from thesis_lens.graph import compute_reference_graph
 from thesis_lens.parser import parse_thesis, search_thesis_numbers_and_text
 from thesis_lens.pdf_assets import AssetManager
 from thesis_lens.server import ThesisLensServer
@@ -248,12 +249,19 @@ def test_server_endpoints_readonly_enforcement_and_sse(tmp_path: Path) -> None:
             evo = json.loads(r.read().decode("utf-8"))
             assert evo["available"] is False
 
-        # Strictly read-only: POST/PUT/DELETE must return 405
-        for method in ("POST", "PUT", "DELETE"):
-            req = urllib.request.Request(f"{base}/api/overview", method=method, data=b"{}")
-            with pytest.raises(urllib.error.HTTPError) as exc_info:
-                urllib.request.urlopen(req, timeout=5)
-            assert exc_info.value.code == 405
+        with urllib.request.urlopen(f"{base}/api/graph", timeout=5) as r:
+            gr = json.loads(r.read().decode("utf-8"))
+            assert gr["summary"]["total_labels"] >= 10
+            assert gr["summary"]["cross_chapter_refs"] >= 1
+            assert gr["summary"]["dangling_ref_count"] == 0
+
+        # Strictly read-only: POST/PUT/DELETE must return 405 on all endpoints
+        for endpoint in ("/api/overview", "/api/graph"):
+            for method in ("POST", "PUT", "DELETE"):
+                req = urllib.request.Request(f"{base}{endpoint}", method=method, data=b"{}")
+                with pytest.raises(urllib.error.HTTPError) as exc_info:
+                    urllib.request.urlopen(req, timeout=5)
+                assert exc_info.value.code == 405
 
         # SSE stream: receives ready then reload after file edit
         received_events = []
@@ -389,4 +397,45 @@ def test_phase2_git_evolution_on_temp_repo(tmp_path: Path) -> None:
     assert evo["commits"][-1]["figure_count"] == 3
     assert evo["commits"][-1]["table_count"] == 3
     assert evo["commits"][-1]["estimated_chars"] == snap["summary"]["total_chars"]
+
+
+def test_phase3_graph_orphans_dangling_and_tokenizer_cleanup(tmp_path: Path) -> None:
+    copy_dir = tmp_path / "demo_graph"
+    shutil.copytree(DEMO_DIR, copy_dir)
+
+    # Inject an enumerate environment, an orphan equation label, and a dangling \ref
+    ch3 = copy_dir / "thesis" / "contents" / "ch03_experiments.tex"
+    ch3.write_text(
+        ch3.read_text(encoding="utf-8")
+        + "\n\\begin{enumerate}\n"
+        + "\\item 参见第~\\ref{chap:intro} 章与不存在的~\\ref{fig:missing_target}。\n"
+        + "\\end{enumerate}\n"
+        + "\\begin{equation}\\label{eq:orphan_demo}\nE = mc^2\n\\end{equation}\n",
+        encoding="utf-8",
+    )
+
+    cfg = load_config(config_path=copy_dir / "thesis-lens.yaml", cache_dir=tmp_path / "g_cache")
+    snap = parse_thesis(cfg, AssetManager(cfg))
+    gr = compute_reference_graph(snap)
+
+    assert gr["summary"]["total_labels"] >= 14
+    assert gr["summary"]["cross_chapter_refs"] >= 3
+    assert gr["summary"]["dangling_ref_count"] == 1
+    assert gr["dangling_refs"][0]["label"] == "fig:missing_target"
+
+    orphan_keys = {o["label"] for o in gr["orphan_labels"]}
+    assert "eq:orphan_demo" in orphan_keys
+    # fig:array_topology is referenced in both ch01 and ch02 -> not orphan & has cross-chapter ref
+    fig_node = next(n for n in gr["nodes"] if n["label"] == "fig:array_topology")
+    assert fig_node["is_orphan"] is False
+    assert fig_node["cross_incoming_count"] >= 1
+
+    # Verify LaTeX env/label/cite noise does not pollute word cloud or TF-IDF
+    an = compute_analytics(snap, cfg, scope="all", use_jieba=True)
+    polluted = {"chap", "sec", "subsec", "enumerate", "itemize", "tabular", "figure", "table", "equation", "chen2022metasurface"}
+    wc_words = {t["word"].lower() for t in an["word_cloud"]["combined"]}
+    tfidf_words = {t["word"].lower() for ch in an["chapter_tfidf"] for t in ch["top_terms"]}
+    assert polluted.isdisjoint(wc_words)
+    assert polluted.isdisjoint(tfidf_words)
+
 

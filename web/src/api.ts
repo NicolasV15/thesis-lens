@@ -4,6 +4,7 @@ import type {
   CitationsResponse,
   EvolutionResponse,
   FiguresResponse,
+  GraphResponse,
   KwicResponse,
   OverviewResponse,
   SearchResponse,
@@ -49,6 +50,10 @@ export function fetchCitations(): Promise<CitationsResponse> {
 
 export function fetchEvolution(): Promise<EvolutionResponse> {
   return fetchJson<EvolutionResponse>("/api/evolution");
+}
+
+export function fetchGraph(): Promise<GraphResponse> {
+  return fetchJson<GraphResponse>("/api/graph");
 }
 
 export function searchThesis(

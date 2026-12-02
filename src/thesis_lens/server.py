@@ -21,6 +21,7 @@ from .analytics import compute_analytics, compute_citation_analytics, query_kwic
 from .checks import run_external_checks
 from .config import ThesisConfig
 from .git_history import compute_git_evolution
+from .graph import compute_reference_graph
 from .parser import parse_thesis, search_thesis_numbers_and_text
 from .pdf_assets import AssetManager
 
@@ -51,6 +52,7 @@ class ThesisWorkspace:
         self._analytics_cache: Dict[str, Dict[str, Any]] = {}
         self._citations_cache: Optional[Dict[str, Any]] = None
         self._evolution_cache: Optional[Dict[str, Any]] = None
+        self._graph_cache: Optional[Dict[str, Any]] = None
         self._fingerprint: str = ""
         self._updated_at: str = ""
         self._revision: int = 0
@@ -112,6 +114,7 @@ class ThesisWorkspace:
             self._analytics_cache = {}
             self._citations_cache = None
             self._evolution_cache = None
+            self._graph_cache = None
             return True
 
     def get_snapshot(self) -> Dict[str, Any]:
@@ -168,6 +171,16 @@ class ThesisWorkspace:
         result = compute_git_evolution(self.config, current_summary=summary)
         with self._lock:
             self._evolution_cache = result
+        return result
+
+    def get_graph(self) -> Dict[str, Any]:
+        with self._lock:
+            if self._graph_cache is not None:
+                return self._graph_cache
+            snap = self._snapshot
+        result = compute_reference_graph(snap)
+        with self._lock:
+            self._graph_cache = result
         return result
 
     def subscribe(self) -> queue.Queue[str]:
@@ -389,6 +402,11 @@ def _make_handler(workspace: ThesisWorkspace, web_dist: Optional[Path]):
 
             if path == "/api/evolution":
                 res = workspace.get_evolution()
+                self._send_json({**res, **workspace.get_meta()})
+                return
+
+            if path == "/api/graph":
+                res = workspace.get_graph()
                 self._send_json({**res, **workspace.get_meta()})
                 return
 

@@ -31,9 +31,55 @@ function buildPolyline(
 export function CitationEvolutionView({ citations, evolution }: CitationEvolutionViewProps) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [evoMetric, setEvoMetric] = useState<"chars" | "assets">("chars");
+  const [yearRange, setYearRange] = useState<"recent" | "all">("recent");
 
   const s = citations.summary;
-  const maxYearCount = Math.max(1, ...citations.year_histogram.map((y) => y.total));
+  const displayedYears = useMemo(() => {
+    const raw = citations.year_histogram;
+    if (yearRange === "all" || raw.length <= 12) {
+      return raw.map((item) => ({
+        key: String(item.year),
+        label: String(item.year).slice(-2),
+        fullLabel: String(item.year),
+        total: item.total,
+        cited: item.cited,
+      }));
+    }
+    const maxYear = raw[raw.length - 1].year;
+    const cutoff = maxYear - 9; // Show last 10 years directly + aggregated older bucket
+    let olderTotal = 0;
+    let olderCited = 0;
+    const recent: { key: string; label: string; fullLabel: string; total: number; cited: number }[] = [];
+    for (const item of raw) {
+      if (item.year < cutoff) {
+        olderTotal += item.total;
+        olderCited += item.cited;
+      } else {
+        recent.push({
+          key: String(item.year),
+          label: String(item.year).slice(-2),
+          fullLabel: String(item.year),
+          total: item.total,
+          cited: item.cited,
+        });
+      }
+    }
+    if (olderTotal > 0) {
+      return [
+        {
+          key: `le-${cutoff - 1}`,
+          label: `≤${String(cutoff - 1).slice(-2)}`,
+          fullLabel: `≤${cutoff - 1}`,
+          total: olderTotal,
+          cited: olderCited,
+        },
+        ...recent,
+      ];
+    }
+    return recent;
+  }, [citations.year_histogram, yearRange]);
+
+  const maxYearCount = Math.max(1, ...displayedYears.map((y) => y.total));
 
   const maxHeatmapVal = useMemo(() => {
     let m = 1;
@@ -139,21 +185,41 @@ export function CitationEvolutionView({ citations, evolution }: CitationEvolutio
         <section className="panel" aria-label="Publication year distribution">
           <div className="panel-header">
             <h2>文献发表年份分布</h2>
-            <span className="small muted">蓝=已引用 · 灰=未引用</span>
+            <div className="compare-controls">
+              {citations.year_histogram.length > 12 && (
+                <div className="segmented" role="group" aria-label="年份范围">
+                  <button
+                    type="button"
+                    aria-pressed={yearRange === "recent"}
+                    onClick={() => setYearRange("recent")}
+                  >
+                    近10年
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={yearRange === "all"}
+                    onClick={() => setYearRange("all")}
+                  >
+                    全部 ({citations.year_histogram.length})
+                  </button>
+                </div>
+              )}
+              <span className="small muted">蓝=已引 · 灰=未引</span>
+            </div>
           </div>
-          {citations.year_histogram.length === 0 ? (
+          {displayedYears.length === 0 ? (
             <div className="empty-inline">无年份记录</div>
           ) : (
             <div className="year-hist-scroll">
               <div className="year-hist">
-                {citations.year_histogram.map((item) => {
+                {displayedYears.map((item) => {
                   const totalH = Math.max(6, Math.round((item.total / maxYearCount) * 100));
                   const citedH = Math.round((item.cited / maxYearCount) * 100);
                   return (
                     <div
-                      key={item.year}
+                      key={item.key}
                       className="year-col"
-                      title={`${item.year}: 共 ${item.total} 条（已引 ${item.cited}）`}
+                      title={`${item.fullLabel}: 共 ${item.total} 条（已引 ${item.cited}）`}
                     >
                       <span className="mono small">{item.total}</span>
                       <div className="year-bar-track">
@@ -164,7 +230,7 @@ export function CitationEvolutionView({ citations, evolution }: CitationEvolutio
                           />
                         </div>
                       </div>
-                      <span className="mono year-label">{String(item.year).slice(-2)}</span>
+                      <span className="mono year-label">{item.label}</span>
                     </div>
                   );
                 })}

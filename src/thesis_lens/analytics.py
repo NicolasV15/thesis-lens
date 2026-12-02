@@ -32,7 +32,23 @@ EN_STOPWORDS: Set[str] = {
     "when", "where", "which", "while", "their", "these", "those", "been", "being", "its",
     "our", "we", "et", "al", "vs", "via", "per", "all", "two", "three", "one", "new",
     "high", "low", "large", "small", "well", "non", "pre", "post", "sub", "multi",
+    # LaTeX label prefixes and environment/layout tokens
+    "chap", "sec", "subsec", "subsubsection", "enumerate", "itemize", "description",
+    "tabular", "tabularx", "longtable", "equation", "align", "gather", "minipage",
+    "centering", "textwidth", "linewidth", "htbp", "toprule", "midrule", "bottomrule",
+    "multicolumn", "multirow", "bicaption", "caption", "includegraphics", "label",
+    "eqref", "autoref", "pageref", "cite", "citep", "citet", "item", "noindent",
+    "vspace", "hspace", "textbf", "textit", "mathrm", "mathbf", "subfloat", "subfigure",
 }
+
+LATEX_ARTIFACT_RE = re.compile(
+    r"\\(?:label|ref|eqref|autoref|cref|Cref|pageref|begin|end|[a-zA-Z]*cite[a-zA-Z]*)\*?(?:\[[^\]]*\]){0,2}\s*\{[^}]*\}"
+    r"|#[A-Za-z0-9_:.-]+"
+    r"|\[[A-Za-z0-9_,:.-]+\]"
+    r"|\((?:eq|fig|tab|sec|chap|subsec):[A-Za-z0-9_.-]+\)",
+    re.IGNORECASE,
+)
+INTERNAL_KEY_TOKEN_RE = re.compile(r"^(?:ch\d+|chap\d*|sec\d*|fig\d*|tab\d*|eq\d*)(?:[-_][A-Za-z0-9_-]+)?$", re.IGNORECASE)
 
 ACRONYM_IGNORE: Set[str] = {
     "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII",
@@ -226,13 +242,14 @@ class _Tokenizer:
         return tokens
 
     def tokenize_en(self, text: str) -> List[Tuple[str, bool]]:
+        cleaned = LATEX_ARTIFACT_RE.sub(" ", text)
         out: List[Tuple[str, bool]] = []
-        for m in EN_TOKEN_RE.finditer(text):
+        for m in EN_TOKEN_RE.finditer(cleaned):
             raw = m.group(0).strip("-_")
-            if len(raw) < 2:
+            if len(raw) < 2 or INTERNAL_KEY_TOKEN_RE.match(raw):
                 continue
             if ACRONYM_SHAPE_RE.match(raw):
-                if raw not in ACRONYM_IGNORE:
+                if raw not in ACRONYM_IGNORE and raw.lower() not in EN_STOPWORDS:
                     out.append((raw, True))
                 continue
             low = raw.lower()

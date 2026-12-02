@@ -491,3 +491,120 @@ export interface EvolutionResponse {
   revision: number;
   updated_at: string;
 }
+
+export type LabelKind = "figure" | "table" | "equation" | "chapter" | "section" | "other";
+
+export interface GraphChapter {
+  id: string;
+  number: number | null;
+  title: string;
+  file: string;
+  label_count: number;
+  outgoing_refs: number;
+  incoming_refs: number;
+  cross_outgoing: number;
+  cross_incoming: number;
+}
+
+export interface GraphChapterEdge {
+  source: string;
+  target: string;
+  count: number;
+  is_cross_chapter: boolean;
+  by_kind: Record<string, number>;
+}
+
+export interface GraphIncomingRef {
+  file: string;
+  line: number;
+  chapter_id: string;
+  chapter_num: number | null;
+  chapter_title: string;
+  section_title: string;
+  cmd: string;
+  is_cross_chapter: boolean;
+  snippet: string;
+}
+
+export interface GraphOutgoingRef {
+  target: string;
+  target_kind: LabelKind;
+  target_title: string;
+  target_number: string;
+  target_chapter_id: string;
+  target_chapter_num: number | null;
+  target_chapter_title: string;
+  file: string;
+  line: number;
+  section_title: string;
+  cmd: string;
+  is_cross_chapter: boolean;
+  snippet: string;
+}
+
+export interface GraphNode {
+  id: string;
+  label: string;
+  kind: LabelKind;
+  number: string;
+  title: string;
+  file: string;
+  line: number;
+  chapter_id: string;
+  chapter_num: number | null;
+  chapter_title: string;
+  section_title: string;
+  incoming_count: number;
+  cross_incoming_count: number;
+  is_orphan: boolean;
+  incoming_refs: GraphIncomingRef[];
+}
+
+export interface OrphanLabelItem {
+  label: string;
+  kind: LabelKind;
+  number: string;
+  title: string;
+  file: string;
+  line: number;
+  chapter_id: string;
+  chapter_num: number | null;
+  chapter_title: string;
+  section_title: string;
+}
+
+export interface DanglingRefItem {
+  label: string;
+  count: number;
+  locations: {
+    file: string;
+    line: number;
+    chapter_id: string;
+    chapter_num: number | null;
+    chapter_title: string;
+    section_title: string;
+    cmd: string;
+    snippet: string;
+  }[];
+}
+
+export interface GraphResponse {
+  summary: {
+    total_labels: number;
+    total_refs: number;
+    resolved_refs: number;
+    cross_chapter_refs: number;
+    same_chapter_refs: number;
+    orphan_label_count: number;
+    dangling_ref_count: number;
+    by_kind: Record<LabelKind, number>;
+  };
+  chapters: GraphChapter[];
+  chapter_edges: GraphChapterEdge[];
+  nodes: GraphNode[];
+  outgoing_by_chapter: Record<string, GraphOutgoingRef[]>;
+  orphan_labels: OrphanLabelItem[];
+  dangling_refs: DanglingRefItem[];
+  revision: number;
+  updated_at: string;
+}
