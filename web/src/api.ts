@@ -1,4 +1,5 @@
 import type {
+  AiAccessResponse,
   AnalyticsResponse,
   ChecksResponse,
   CitationsResponse,
@@ -61,6 +62,10 @@ export function fetchGraph(): Promise<GraphResponse> {
 
 export function fetchReviews(): Promise<ReviewsResponse> {
   return fetchJson<ReviewsResponse>("/api/reviews");
+}
+
+export function fetchAiAccess(): Promise<AiAccessResponse> {
+  return fetchJson<AiAccessResponse>("/api/ai-access");
 }
 
 export async function updateReviewStatus(

@@ -725,7 +725,20 @@ def test_phase4_mcp_http_stdio_overlay_reviews_navigate_and_readonly(tmp_path: P
         finally:
             ws_direct.close()
 
-        # 8. Disallowed mutations still return 405
+        # 8. GET /api/ai-access endpoint metadata
+        with urllib.request.urlopen(f"{base}/api/ai-access", timeout=5) as r:
+            ai = json.loads(r.read().decode("utf-8"))
+            assert ai["mcp_url"] == f"{base}/mcp"
+            assert ai["protocol_version"] == "2025-03-26"
+            assert ai["total_tools"] == 12
+            assert len(ai["tool_groups"]["read"]) == 7
+            assert len(ai["tool_groups"]["curate_review"]) == 3
+            assert len(ai["tool_groups"]["paired_ui"]) == 2
+            assert ai["skill_path"] and Path(ai["skill_path"]).is_file()
+            assert "thesis_update_curation" in ai["skill_content"]
+            assert "--server-url" in ai["stdio_cmd"]
+
+        # 9. Disallowed mutations still return 405
         for method, path in (("POST", "/api/figures"), ("PUT", "/api/reviews/status"), ("DELETE", "/api/overview")):
             req = urllib.request.Request(f"{base}{path}", method=method, data=b"{}")
             with pytest.raises(urllib.error.HTTPError) as exc_info:
@@ -735,7 +748,7 @@ def test_phase4_mcp_http_stdio_overlay_reviews_navigate_and_readonly(tmp_path: P
         server.close()
         t.join(timeout=3.0)
 
-    # 9. Target demo_thesis directory mtime/size 100% untouched after all overlay + MCP writes
+    # 10. Target demo_thesis directory mtime/size 100% untouched after all overlay + MCP writes
     after = _snapshot_tree(DEMO_DIR)
     assert before == after
 

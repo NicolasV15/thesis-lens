@@ -1,9 +1,21 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
     <title>thesis-lens</title>
+    <script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("thesis-lens-theme");
+          const theme = saved === "light" || saved === "dark" ? saved : "dark";
+          document.documentElement.dataset.theme = theme;
+          const meta = document.querySelector('meta[name="color-scheme"]');
+          if (meta) meta.setAttribute("content", theme);
+        } catch {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

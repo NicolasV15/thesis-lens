@@ -690,3 +690,24 @@ export interface GraphResponse {
   revision: number;
   updated_at: string;
 }
+
+export interface AiAccessToolInfo {
+  name: string;
+  description: string;
+}
+
+export interface AiAccessResponse {
+  mcp_url: string;
+  protocol_version: string;
+  skill_path: string | null;
+  skill_content: string;
+  config_path: string | null;
+  stdio_cmd: string;
+  connected_browsers: number;
+  total_tools: number;
+  tool_groups: {
+    read: AiAccessToolInfo[];
+    curate_review: AiAccessToolInfo[];
+    paired_ui: AiAccessToolInfo[];
+  };
+}

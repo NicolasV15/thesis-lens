@@ -269,7 +269,7 @@ export function AnalyticsView({ data, scope, onScopeChange }: AnalyticsViewProps
                         {rowCh.number !== null ? `第${rowCh.number}章` : rowCh.title}
                       </th>
                       {data.similarity_matrix.matrix[i].map((val, j) => {
-                        const alpha = i === j ? 0.14 : Math.min(0.85, Math.max(0.05, val * 0.9));
+                        const alpha = i === j ? 0.12 : Math.min(0.62, Math.max(0.06, val * 0.65));
                         return (
                           <td
                             key={`${i}-${j}`}
@@ -278,8 +278,8 @@ export function AnalyticsView({ data, scope, onScopeChange }: AnalyticsViewProps
                               backgroundColor:
                                 i === j
                                   ? "var(--surface-subtle)"
-                                  : `rgba(29, 78, 216, ${alpha.toFixed(2)})`,
-                              color: i !== j && val > 0.55 ? "#fff" : "var(--text)",
+                                  : `rgba(56, 189, 248, ${alpha.toFixed(2)})`,
+                              color: "var(--text)",
                             }}
                           >
                             {val.toFixed(2)}

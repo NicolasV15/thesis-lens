@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  fetchAiAccess,
   fetchAnalytics,
   fetchCitations,
   fetchEvolution,
@@ -10,6 +11,7 @@ import {
   fetchTables,
   postUiContext,
 } from "./api";
+import { AiAccessModal } from "./components/AiAccessModal";
 import { AnalyticsView } from "./components/AnalyticsView";
 import { CitationEvolutionView } from "./components/CitationEvolutionView";
 import { FigureView } from "./components/FigureView";
@@ -18,6 +20,7 @@ import { OverviewView } from "./components/OverviewView";
 import { ReviewsDrawer } from "./components/ReviewsDrawer";
 import { TableView } from "./components/TableView";
 import type {
+  AiAccessResponse,
   AnalyticsResponse,
   CitationsResponse,
   EvolutionResponse,
@@ -30,6 +33,17 @@ import type {
 } from "./types";
 
 type ActiveView = "overview" | "figures" | "tables" | "analytics" | "citations" | "graph";
+type ThemeMode = "dark" | "light";
+
+function getInitialTheme(): ThemeMode {
+  try {
+    const saved = window.localStorage.getItem("thesis-lens-theme");
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // Ignore storage access restrictions
+  }
+  return "dark";
+}
 
 export function App() {
   const [view, setView] = useState<ActiveView>("overview");
@@ -45,6 +59,10 @@ export function App() {
   const [reviewsOpen, setReviewsOpen] = useState(false);
   const [highlightReviewId, setHighlightReviewId] = useState<string | null>(null);
   const [navDirective, setNavDirective] = useState<NavigateCommand | null>(null);
+  const [aiAccessOpen, setAiAccessOpen] = useState(false);
+  const [aiAccessData, setAiAccessData] = useState<AiAccessResponse | null>(null);
+  const [aiAccessLoading, setAiAccessLoading] = useState(false);
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -134,6 +152,26 @@ export function App() {
       setReviewsOpen(true);
     }
     setNavDirective(stamped);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    if (meta) meta.setAttribute("content", theme);
+    try {
+      window.localStorage.setItem("thesis-lens-theme", theme);
+    } catch {
+      // Ignore storage access restrictions
+    }
+  }, [theme]);
+
+  const openAiAccess = useCallback(() => {
+    setAiAccessOpen(true);
+    setAiAccessLoading(true);
+    fetchAiAccess()
+      .then(setAiAccessData)
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setAiAccessLoading(false));
   }, []);
 
   useEffect(() => {
@@ -273,6 +311,22 @@ export function App() {
             审阅
             {openReviewCount > 0 && <span className="badge badge-warn">{openReviewCount}</span>}
           </button>
+          <button
+            type="button"
+            className="btn-secondary small ai-access-trigger"
+            onClick={openAiAccess}
+          >
+            AI Access
+            <span className="badge badge-readonly mono">12</span>
+          </button>
+          <button
+            type="button"
+            className="btn-secondary small"
+            aria-label={theme === "dark" ? "Switch to Light theme" : "Switch to Dark theme"}
+            onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+          >
+            {theme === "dark" ? "Light" : "Dark"}
+          </button>
           <span className={`sse-dot sse-${sseState}`} title={`SSE: ${sseState}`}>
             {sseState === "live" ? "实时" : sseState === "connecting" ? "连接中" : "断开"}
           </span>
@@ -341,6 +395,13 @@ export function App() {
         }}
         onJump={applyNavigate}
         onRefresh={() => void loadCore(false)}
+      />
+
+      <AiAccessModal
+        open={aiAccessOpen}
+        data={aiAccessData}
+        loading={aiAccessLoading}
+        onClose={() => setAiAccessOpen(false)}
       />
     </div>
   );

@@ -277,14 +277,14 @@ export function CitationEvolutionView({ citations, evolution }: CitationEvolutio
                         </th>
                         {keys.map((k) => {
                           const v = row.bands[k] ?? 0;
-                          const alpha = v > 0 ? 0.12 + 0.72 * (v / rowMax) : 0;
+                          const alpha = v > 0 ? 0.12 + 0.45 * (v / rowMax) : 0;
                           return (
                             <td
                               key={k}
                               className="num mono heat-cell"
                               style={{
-                                backgroundColor: v > 0 ? `rgba(21, 128, 61, ${alpha.toFixed(2)})` : undefined,
-                                color: v / rowMax > 0.65 && v > 0 ? "#fff" : "var(--text)",
+                                backgroundColor: v > 0 ? `rgba(34, 197, 94, ${alpha.toFixed(2)})` : undefined,
+                                color: "var(--text)",
                               }}
                             >
                               {v || "·"}
@@ -339,14 +339,14 @@ export function CitationEvolutionView({ citations, evolution }: CitationEvolutio
                     <td className="num mono muted">{ref.year ?? "—"}</td>
                     {citations.chapters.map((ch) => {
                       const cnt = ref.chapter_counts[ch.id] ?? 0;
-                      const alpha = cnt > 0 ? 0.14 + 0.72 * (cnt / maxHeatmapVal) : 0;
+                      const alpha = cnt > 0 ? 0.12 + 0.48 * (cnt / maxHeatmapVal) : 0;
                       return (
                         <td
                           key={ch.id}
                           className="num mono heat-cell"
                           style={{
-                            backgroundColor: cnt > 0 ? `rgba(29, 78, 216, ${alpha.toFixed(2)})` : undefined,
-                            color: cnt / maxHeatmapVal > 0.6 && cnt > 0 ? "#fff" : "var(--text)",
+                            backgroundColor: cnt > 0 ? `rgba(56, 189, 248, ${alpha.toFixed(2)})` : undefined,
+                            color: "var(--text)",
                           }}
                         >
                           {cnt || "·"}
@@ -475,7 +475,7 @@ export function CitationEvolutionView({ citations, evolution }: CitationEvolutio
                       x2={chartW - padX}
                       y1={y}
                       y2={y}
-                      stroke="#e2e8f0"
+                      stroke="var(--border)"
                       strokeDasharray="3 3"
                     />
                   );
@@ -483,14 +483,14 @@ export function CitationEvolutionView({ citations, evolution }: CitationEvolutio
                 {evoMetric === "chars" ? (
                   <polyline
                     fill="none"
-                    stroke="#1d4ed8"
+                    stroke="var(--accent)"
                     strokeWidth="2.4"
                     points={charsLine}
                   />
                 ) : (
                   <>
-                    <polyline fill="none" stroke="#1d4ed8" strokeWidth="2.2" points={figsLine} />
-                    <polyline fill="none" stroke="#15803d" strokeWidth="2.2" points={tabsLine} />
+                    <polyline fill="none" stroke="var(--accent)" strokeWidth="2.2" points={figsLine} />
+                    <polyline fill="none" stroke="var(--ok)" strokeWidth="2.2" points={tabsLine} />
                   </>
                 )}
                 {commits.map((c, idx) => {
@@ -509,7 +509,7 @@ export function CitationEvolutionView({ citations, evolution }: CitationEvolutio
                         cx={x}
                         cy={y}
                         r={hoverIdx === idx ? 5 : 2.8}
-                        fill={hoverIdx === idx ? "#b45309" : "#1d4ed8"}
+                        fill={hoverIdx === idx ? "var(--warn)" : "var(--accent)"}
                       />
                       <rect
                         x={x - 6}

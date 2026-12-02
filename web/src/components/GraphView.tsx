@@ -9,13 +9,21 @@ interface GraphViewProps {
 type KindFilter = "all" | "figure" | "table" | "equation" | "sec";
 
 const KIND_META: Record<LabelKind, { label: string; color: string; bg: string }> = {
-  figure: { label: "图", color: "#1d4ed8", bg: "#dbeafe" },
-  table: { label: "表", color: "#15803d", bg: "#dcfce7" },
-  equation: { label: "公式", color: "#7c3aed", bg: "#ede9fe" },
-  chapter: { label: "章", color: "#0f766e", bg: "#ccfbf1" },
-  section: { label: "节", color: "#b45309", bg: "#fef3c7" },
-  other: { label: "其他", color: "#475569", bg: "#e2e8f0" },
+  figure: { label: "图", color: "var(--accent)", bg: "var(--accent-soft)" },
+  table: { label: "表", color: "var(--ok)", bg: "var(--ok-bg)" },
+  equation: { label: "公式", color: "var(--indigo)", bg: "var(--indigo-bg)" },
+  chapter: { label: "章", color: "var(--ok)", bg: "var(--ok-bg)" },
+  section: { label: "节", color: "var(--warn)", bg: "var(--warn-bg)" },
+  other: { label: "其他", color: "var(--text-muted)", bg: "var(--surface-subtle)" },
 };
+
+function visualCharWidth(str: string): number {
+  let w = 0;
+  for (const ch of str) {
+    w += ch.charCodeAt(0) > 127 ? 1.85 : 1;
+  }
+  return w;
+}
 
 function matchesKind(kind: LabelKind, filter: KindFilter): boolean {
   if (filter === "all") return true;
@@ -69,12 +77,12 @@ export function GraphView({ data }: GraphViewProps) {
   }, [data.chapter_edges, kindFilter, crossOnly]);
 
   // Layout chapter hubs in a clean circle inside SVG
-  const svgW = 760;
-  const svgH = 340;
+  const svgW = 820;
+  const svgH = 360;
   const cx = svgW / 2;
   const cy = svgH / 2;
-  const rx = 250;
-  const ry = 115;
+  const rx = 278;
+  const ry = 122;
 
   const chapterPositions = useMemo(() => {
     const chs = data.chapters;
@@ -264,7 +272,7 @@ export function GraphView({ data }: GraphViewProps) {
                       markerHeight="6"
                       orient="auto-start-reverse"
                     >
-                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb" />
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
                     </marker>
                   </defs>
 
@@ -277,13 +285,11 @@ export function GraphView({ data }: GraphViewProps) {
                       const dx = p2.x - p1.x;
                       const dy = p2.y - p1.y;
                       const dist = Math.hypot(dx, dy) || 1;
-                      // Shorten endpoints to stop at node boundary
-                      const pad = 42;
+                      const pad = 48;
                       const sx = p1.x + (dx / dist) * pad;
                       const sy = p1.y + (dy / dist) * pad;
                       const ex = p2.x - (dx / dist) * pad;
                       const ey = p2.y - (dy / dist) * pad;
-                      // Offset perpendicular curve so bidirectional edges never overlap
                       const nx = -dy / dist;
                       const ny = dx / dist;
                       const curve = 26;
@@ -299,19 +305,26 @@ export function GraphView({ data }: GraphViewProps) {
                           <path
                             d={`M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`}
                             fill="none"
-                            stroke={highlighted ? "#1d4ed8" : "#93c5fd"}
+                            stroke={highlighted ? "var(--accent)" : "var(--border-strong)"}
                             strokeWidth={strokeW}
-                            strokeOpacity={selected?.type === "chapter" && !highlighted ? 0.3 : 0.9}
+                            strokeOpacity={selected?.type === "chapter" && !highlighted ? 0.25 : 0.9}
                             markerEnd="url(#ref-arrow)"
                           />
-                          <circle cx={mx} cy={my} r="10" fill="#ffffff" stroke="#93c5fd" strokeWidth="1" />
+                          <circle
+                            cx={mx}
+                            cy={my}
+                            r="11"
+                            fill="var(--surface)"
+                            stroke={highlighted ? "var(--accent)" : "var(--border-strong)"}
+                            strokeWidth="1"
+                          />
                           <text
                             x={mx}
                             y={my + 3.5}
                             textAnchor="middle"
                             fontSize="10"
-                            fontFamily="monospace"
-                            fill="#1e3a8a"
+                            fontFamily="var(--mono)"
+                            fill="var(--accent)"
                           >
                             {edge.filteredCount}
                           </text>
@@ -327,10 +340,12 @@ export function GraphView({ data }: GraphViewProps) {
                     const shortName =
                       ch.number !== null
                         ? `第${ch.number}章`
-                        : rawTitle.length > 12
-                          ? `${rawTitle.slice(0, 11)}…`
+                        : rawTitle.length > 14
+                          ? `${rawTitle.slice(0, 13)}…`
                           : rawTitle;
-                    const boxW = Math.max(96, Math.min(138, shortName.length * 9 + 26));
+                    const statsText = `${ch.label_count}L · ↑${ch.cross_outgoing} ↓${ch.cross_incoming}`;
+                    const labelUnits = Math.max(visualCharWidth(shortName), visualCharWidth(statsText) * 0.85);
+                    const boxW = Math.max(106, Math.min(188, Math.ceil(labelUnits * 7.8 + 28)));
                     return (
                       <g
                         key={ch.id}
@@ -349,13 +364,13 @@ export function GraphView({ data }: GraphViewProps) {
                         <title>{rawTitle}</title>
                         <rect
                           x={pos.x - boxW / 2}
-                          y={pos.y - 24}
+                          y={pos.y - 25}
                           width={boxW}
-                          height={48}
-                          rx={8}
-                          fill={isSel ? "#1d4ed8" : "#ffffff"}
-                          stroke={isSel ? "#1e40af" : "#94a3b8"}
-                          strokeWidth={isSel ? 2 : 1.3}
+                          height={50}
+                          rx={10}
+                          fill={isSel ? "var(--accent)" : "var(--surface-subtle)"}
+                          stroke={isSel ? "var(--accent)" : "var(--border-strong)"}
+                          strokeWidth={isSel ? 2 : 1.2}
                         />
                         <text
                           x={pos.x}
@@ -363,7 +378,7 @@ export function GraphView({ data }: GraphViewProps) {
                           textAnchor="middle"
                           fontSize="12"
                           fontWeight="600"
-                          fill={isSel ? "#ffffff" : "#0f172a"}
+                          fill={isSel ? "var(--on-accent)" : "var(--text)"}
                         >
                           {shortName}
                         </text>
@@ -372,10 +387,10 @@ export function GraphView({ data }: GraphViewProps) {
                           y={pos.y + 14}
                           textAnchor="middle"
                           fontSize="10"
-                          fontFamily="monospace"
-                          fill={isSel ? "#dbeafe" : "#64748b"}
+                          fontFamily="var(--mono)"
+                          fill={isSel ? "var(--on-accent)" : "var(--text-muted)"}
                         >
-                          {ch.label_count}L · ↑{ch.cross_outgoing} ↓{ch.cross_incoming}
+                          {statsText}
                         </text>
                       </g>
                     );

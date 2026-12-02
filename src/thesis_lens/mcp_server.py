@@ -25,6 +25,50 @@ if TYPE_CHECKING:
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
 
+READ_TOOL_NAMES = (
+    "thesis_get_overview",
+    "thesis_get_chapter",
+    "thesis_list_figures",
+    "thesis_inspect_figure",
+    "thesis_list_tables",
+    "thesis_search",
+    "thesis_get_diagnostics",
+)
+CURATE_REVIEW_TOOL_NAMES = (
+    "thesis_update_curation",
+    "thesis_upsert_reviews",
+    "thesis_update_review_status",
+)
+PAIRED_UI_TOOL_NAMES = (
+    "thesis_navigate",
+    "thesis_get_ui_context",
+)
+
+
+def locate_skill_file() -> Optional[Path]:
+    """Locate bundled skills/thesis-lens/SKILL.md relative to package or working directory."""
+    pkg_dir = Path(__file__).resolve().parent
+    candidates = [
+        pkg_dir.parent.parent / "skills" / "thesis-lens" / "SKILL.md",
+        pkg_dir / "skills" / "thesis-lens" / "SKILL.md",
+        Path.cwd() / "skills" / "thesis-lens" / "SKILL.md",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve()
+    return None
+
+
+def get_grouped_tools() -> Dict[str, List[Dict[str, str]]]:
+    by_name = {t["name"]: t["description"] for t in TOOL_DEFINITIONS}
+    return {
+        "read": [{"name": n, "description": by_name[n]} for n in READ_TOOL_NAMES if n in by_name],
+        "curate_review": [
+            {"name": n, "description": by_name[n]} for n in CURATE_REVIEW_TOOL_NAMES if n in by_name
+        ],
+        "paired_ui": [{"name": n, "description": by_name[n]} for n in PAIRED_UI_TOOL_NAMES if n in by_name],
+    }
+
 TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     {
         "name": "thesis_get_overview",

@@ -164,6 +164,7 @@ Or proxy stdio to an already running local workbench:
 | `GET` | `/api/reviews` | External overlay review ledger and curation snapshot |
 | `POST` | `/api/reviews/status` | Update review status (`open`/`resolved`/`dismissed`) in external `overlay.json` |
 | `POST` / `GET` | `/api/ui-context` | Paired browser UI context reporting / inspection |
+| `GET` | `/api/ai-access` | Dynamic MCP URL, `SKILL.md` path/content, CLI snippets, and grouped tool list |
 | `POST` / `GET` / `DELETE` | `/mcp` | Streamable HTTP JSON-RPC 2.0 MCP endpoint |
 | `GET` | `/api/events` | Server-Sent Events stream (`ready`, `reload`, `overlay_updated`, `navigate`) |
 

@@ -22,7 +22,13 @@ from .checks import run_external_checks
 from .config import ThesisConfig
 from .git_history import compute_git_evolution
 from .graph import compute_reference_graph
-from .mcp_server import TOOL_DEFINITIONS, ThesisLensMCP
+from .mcp_server import (
+    MCP_PROTOCOL_VERSION,
+    TOOL_DEFINITIONS,
+    ThesisLensMCP,
+    get_grouped_tools,
+    locate_skill_file,
+)
 from .overlay import (
     OverlayStore,
     infer_file_role,
@@ -383,6 +389,37 @@ class ThesisWorkspace:
                 "context": dict(self._ui_context),
             }
 
+    def get_ai_access_payload(self, origin: str) -> Dict[str, Any]:
+        clean_origin = origin.rstrip("/")
+        mcp_url = f"{clean_origin}/mcp"
+        skill_file = locate_skill_file()
+        skill_content = ""
+        if skill_file is not None:
+            try:
+                skill_content = skill_file.read_text(encoding="utf-8")
+            except OSError:
+                skill_content = ""
+
+        if self.config.config_path is not None:
+            stdio_cmd = f'thesis-lens mcp --config "{self.config.config_path}" --server-url "{clean_origin}"'
+        else:
+            stdio_cmd = f'thesis-lens mcp --root "{self.config.tex_root}" --server-url "{clean_origin}"'
+
+        with self._sub_lock:
+            connected = len(self._subscribers)
+
+        return {
+            "mcp_url": mcp_url,
+            "protocol_version": MCP_PROTOCOL_VERSION,
+            "skill_path": str(skill_file) if skill_file is not None else None,
+            "skill_content": skill_content,
+            "config_path": str(self.config.config_path) if self.config.config_path is not None else None,
+            "stdio_cmd": stdio_cmd,
+            "connected_browsers": connected,
+            "total_tools": len(TOOL_DEFINITIONS),
+            "tool_groups": get_grouped_tools(),
+        }
+
     def subscribe(self) -> queue.Queue[str]:
         q: queue.Queue[str] = queue.Queue(maxsize=32)
         with self._sub_lock:
@@ -625,6 +662,16 @@ def _make_handler(workspace: ThesisWorkspace, web_dist: Optional[Path]):
 
             if path == "/api/ui-context":
                 self._send_json(workspace.get_ui_context())
+                return
+
+            if path == "/api/ai-access":
+                host_hdr = (self.headers.get("Host") or "").strip()
+                if host_hdr:
+                    origin = f"http://{host_hdr}"
+                else:
+                    addr, port = self.server.server_address[:2]
+                    origin = f"http://{addr}:{port}"
+                self._send_json(workspace.get_ai_access_payload(origin))
                 return
 
             if path == "/api/search":
