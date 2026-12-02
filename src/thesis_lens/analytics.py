@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .config import ThesisConfig
+from .overlay import infer_file_role
 
 ZH_STOPWORDS: Set[str] = {
     "的", "了", "在", "是", "和", "与", "为", "对", "中", "由", "将", "可", "及", "其",
@@ -182,8 +183,18 @@ def load_custom_dictionary(config: ThesisConfig) -> Tuple[Set[str], Dict[str, Di
 class _Tokenizer:
     """Bilingual tokenizer using isolated jieba instance when available, with deterministic fallback."""
 
-    def __init__(self, custom_terms: Set[str], use_jieba: bool = True):
+    def __init__(
+        self,
+        custom_terms: Set[str],
+        use_jieba: bool = True,
+        extra_stopwords: Optional[Set[str]] = None,
+        term_aliases: Optional[Dict[str, str]] = None,
+    ):
         self.custom_terms = custom_terms
+        self.extra_stopwords = extra_stopwords or set()
+        self.extra_stopwords_lower = {w.lower() for w in self.extra_stopwords}
+        self.term_aliases = term_aliases or {}
+        self.term_aliases_lower = {k.lower(): v for k, v in self.term_aliases.items()}
         self.cjk_dict = sorted(
             [t for t in custom_terms if CJK_RUN_RE.fullmatch(t) and len(t) >= 2],
             key=len,
@@ -207,13 +218,21 @@ class _Tokenizer:
                 self._jieba_tok = None
                 self.mode = "fallback"
 
+    def _canonical_zh(self, w: str) -> Optional[str]:
+        mapped = self.term_aliases.get(w, w)
+        if mapped in ZH_STOPWORDS or mapped in self.extra_stopwords or w in self.extra_stopwords:
+            return None
+        return mapped
+
     def tokenize_zh(self, text: str) -> List[str]:
         tokens: List[str] = []
         if self._jieba_tok is not None:
             for w in self._jieba_tok.lcut(text):
                 w = w.strip()
-                if len(w) >= 2 and CJK_RUN_RE.fullmatch(w) and w not in ZH_STOPWORDS:
-                    tokens.append(w)
+                if len(w) >= 2 and CJK_RUN_RE.fullmatch(w):
+                    canon = self._canonical_zh(w)
+                    if canon:
+                        tokens.append(canon)
             return tokens
 
         # Deterministic no-jieba fallback: greedy custom-dict match + CJK bigrams
@@ -230,14 +249,16 @@ class _Tokenizer:
                             matched = cand
                             break
                 if matched:
-                    if matched not in ZH_STOPWORDS:
-                        tokens.append(matched)
+                    canon = self._canonical_zh(matched)
+                    if canon:
+                        tokens.append(canon)
                     i += len(matched)
                 else:
                     if i + 2 <= n:
                         bg = run[i : i + 2]
-                        if bg not in ZH_STOPWORDS:
-                            tokens.append(bg)
+                        canon = self._canonical_zh(bg)
+                        if canon:
+                            tokens.append(canon)
                     i += 1
         return tokens
 
@@ -248,14 +269,20 @@ class _Tokenizer:
             raw = m.group(0).strip("-_")
             if len(raw) < 2 or INTERNAL_KEY_TOKEN_RE.match(raw):
                 continue
-            if ACRONYM_SHAPE_RE.match(raw):
-                if raw not in ACRONYM_IGNORE and raw.lower() not in EN_STOPWORDS:
-                    out.append((raw, True))
-                continue
             low = raw.lower()
+            if raw in self.extra_stopwords or low in self.extra_stopwords_lower:
+                continue
+            if ACRONYM_SHAPE_RE.match(raw):
+                if raw not in ACRONYM_IGNORE and low not in EN_STOPWORDS:
+                    canon = self.term_aliases.get(raw, self.term_aliases_lower.get(low, raw))
+                    if canon.lower() not in self.extra_stopwords_lower:
+                        out.append((canon, ACRONYM_SHAPE_RE.match(canon) is not None))
+                continue
             if low in EN_STOPWORDS or len(low) < 3 or low.isdigit():
                 continue
-            out.append((low, False))
+            canon = self.term_aliases_lower.get(low, low)
+            if canon.lower() not in self.extra_stopwords_lower:
+                out.append((canon, ACRONYM_SHAPE_RE.match(canon) is not None))
         return out
 
 
@@ -278,8 +305,20 @@ def _available_scopes(snapshot: Dict[str, Any]) -> List[Dict[str, str]]:
     return scopes
 
 
-def _sentences_for_scope(snapshot: Dict[str, Any], scope: str) -> List[Dict[str, Any]]:
+def _sentences_for_scope(
+    snapshot: Dict[str, Any],
+    scope: str,
+    curation: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
     sents = snapshot.get("prose_sentences", [])
+    if curation:
+        hidden_files = {
+            c["file"]
+            for c in snapshot.get("chapters", [])
+            if infer_file_role(c["file"], c["zone"], c["is_numbered"], curation) == "hidden"
+        }
+        if hidden_files:
+            sents = [s for s in sents if s.get("file") not in hidden_files]
     if scope == "all":
         main = [s for s in sents if s.get("zone") == "mainmatter"]
         return main if main else list(sents)
@@ -298,8 +337,9 @@ def compute_word_cloud(
     scope: str = "all",
     top_zh: int = 80,
     top_en: int = 60,
+    curation: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    sents = _sentences_for_scope(snapshot, scope)
+    sents = _sentences_for_scope(snapshot, scope, curation=curation)
     zh_counter: Counter[str] = Counter()
     en_counter: Counter[str] = Counter()
     en_is_acronym: Dict[str, bool] = {}
@@ -801,11 +841,24 @@ def compute_analytics(
     config: ThesisConfig,
     scope: str = "all",
     use_jieba: bool = True,
+    curation: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Compute complete Phase 2 text & writing analytics payload."""
     custom_terms, nom_acronyms = load_custom_dictionary(config)
-    tokenizer = _Tokenizer(custom_terms, use_jieba=use_jieba)
-    word_cloud = compute_word_cloud(snapshot, tokenizer, scope=scope)
+    cur = curation or {}
+    extra_sw = {str(w).strip() for w in (cur.get("extra_stopwords") or []) if str(w).strip()}
+    aliases = {
+        str(k).strip(): str(v).strip()
+        for k, v in (cur.get("term_aliases") or {}).items()
+        if str(k).strip() and str(v).strip()
+    }
+    tokenizer = _Tokenizer(
+        custom_terms,
+        use_jieba=use_jieba,
+        extra_stopwords=extra_sw,
+        term_aliases=aliases,
+    )
+    word_cloud = compute_word_cloud(snapshot, tokenizer, scope=scope, curation=cur)
     chapter_tfidf, similarity = _compute_tfidf_and_similarity(snapshot, tokenizer)
     ngrams = _compute_ngram_repetitions(snapshot)
     paragraphs = _compute_paragraph_stats(snapshot)

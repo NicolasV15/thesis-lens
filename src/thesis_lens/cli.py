@@ -11,9 +11,10 @@ from typing import List, Optional
 from . import __version__
 from .checks import run_external_checks
 from .config import load_config
+from .mcp_server import run_stdio_server
 from .parser import parse_thesis
 from .pdf_assets import AssetManager
-from .server import ThesisLensServer
+from .server import ThesisLensServer, ThesisWorkspace
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -47,11 +48,32 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Execute configured read-only external checks.",
     )
+
+    mcp_cmd = sub.add_parser("mcp", help="Run JSON-RPC 2.0 MCP server over stdio.")
+    mcp_cmd.add_argument("--root", type=Path, default=None, help="Target LaTeX root or project directory.")
+    mcp_cmd.add_argument("--config", type=Path, default=None, help="Path to thesis-lens.yaml.")
+    mcp_cmd.add_argument("--cache-dir", type=Path, default=None, help="Override external cache directory.")
+    mcp_cmd.add_argument(
+        "--server-url",
+        default=None,
+        help="Optional running thesis-lens HTTP URL (e.g. http://127.0.0.1:18180) to proxy MCP calls and share live browser SSE.",
+    )
     return p
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = _build_parser().parse_args(argv)
+
+    if args.command == "mcp":
+        if args.server_url:
+            return run_stdio_server(server_url=args.server_url)
+        config = load_config(root=args.root, config_path=args.config, cache_dir=args.cache_dir)
+        workspace = ThesisWorkspace(config, watch=False)
+        try:
+            return run_stdio_server(workspace=workspace)
+        finally:
+            workspace.close()
+
     config = load_config(root=args.root, config_path=args.config, cache_dir=args.cache_dir)
 
     if args.command == "serve":

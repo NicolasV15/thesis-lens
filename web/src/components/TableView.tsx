@@ -1,10 +1,12 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { copyToClipboard, searchThesis } from "../api";
-import type { SearchResponse, TableItem, TablesResponse } from "../types";
+import type { NavigateCommand, SearchResponse, TableItem, TablesResponse } from "../types";
 import { MathText } from "./MathText";
 
 interface TableViewProps {
   data: TablesResponse;
+  navDirective?: NavigateCommand | null;
+  onUiStateChange?: (state: { search_query: string; selected_table: string | null }) => void;
 }
 
 interface RenderedTableProps {
@@ -53,6 +55,9 @@ function TableCard({
               >
                 复杂宏降级
               </span>
+            )}
+            {(table.open_review_count ?? 0) > 0 && (
+              <span className="badge badge-err">审阅 {table.open_review_count}</span>
             )}
             <span className="mono muted small">
               {table.file}:{table.line}
@@ -179,7 +184,7 @@ function TableCard({
   );
 }
 
-export function TableView({ data }: TableViewProps) {
+export function TableView({ data, navDirective, onUiStateChange }: TableViewProps) {
   const [chapterFilter, setChapterFilter] = useState("all");
   const [tableFilter, setTableFilter] = useState("");
   const [rawMap, setRawMap] = useState<Record<string, boolean>>({});
@@ -192,6 +197,24 @@ export function TableView({ data }: TableViewProps) {
   const [searchScope, setSearchScope] = useState<"all" | "tables" | "prose">("all");
   const [searchResult, setSearchResult] = useState<SearchResponse | null>(null);
   const [searching, setSearching] = useState(false);
+
+  useEffect(() => {
+    if (!navDirective) return;
+    if (navDirective.table) {
+      setTableFilter(navDirective.table);
+    }
+    if (navDirective.search_query) {
+      setGlobalQuery(navDirective.search_query);
+      void searchThesis(navDirective.search_query, "all").then(setSearchResult);
+    }
+  }, [navDirective]);
+
+  useEffect(() => {
+    onUiStateChange?.({
+      search_query: globalQuery,
+      selected_table: tableFilter || null,
+    });
+  }, [globalQuery, tableFilter, onUiStateChange]);
 
   const filteredTables = useMemo(() => {
     const q = tableFilter.trim().toLowerCase();

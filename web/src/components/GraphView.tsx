@@ -323,17 +323,34 @@ export function GraphView({ data }: GraphViewProps) {
                     const pos = chapterPositions.get(ch.id);
                     if (!pos) return null;
                     const isSel = selected?.type === "chapter" && selected.id === ch.id;
-                    const shortName = ch.number !== null ? `第${ch.number}章` : ch.title.slice(0, 6);
+                    const rawTitle = ch.display_title || ch.title;
+                    const shortName =
+                      ch.number !== null
+                        ? `第${ch.number}章`
+                        : rawTitle.length > 12
+                          ? `${rawTitle.slice(0, 11)}…`
+                          : rawTitle;
+                    const boxW = Math.max(96, Math.min(138, shortName.length * 9 + 26));
                     return (
                       <g
                         key={ch.id}
                         className="graph-hub"
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`${shortName}：${ch.label_count} 标签，跨章出 ${ch.cross_outgoing}，跨章入 ${ch.cross_incoming}`}
                         onClick={() => setSelected({ type: "chapter", id: ch.id })}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSelected({ type: "chapter", id: ch.id });
+                          }
+                        }}
                       >
+                        <title>{rawTitle}</title>
                         <rect
-                          x={pos.x - 46}
+                          x={pos.x - boxW / 2}
                           y={pos.y - 24}
-                          width={92}
+                          width={boxW}
                           height={48}
                           rx={8}
                           fill={isSel ? "#1d4ed8" : "#ffffff"}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   fetchAnalytics,
   fetchCitations,
@@ -6,13 +6,16 @@ import {
   fetchFigures,
   fetchGraph,
   fetchOverview,
+  fetchReviews,
   fetchTables,
+  postUiContext,
 } from "./api";
 import { AnalyticsView } from "./components/AnalyticsView";
 import { CitationEvolutionView } from "./components/CitationEvolutionView";
 import { FigureView } from "./components/FigureView";
 import { GraphView } from "./components/GraphView";
 import { OverviewView } from "./components/OverviewView";
+import { ReviewsDrawer } from "./components/ReviewsDrawer";
 import { TableView } from "./components/TableView";
 import type {
   AnalyticsResponse,
@@ -20,7 +23,9 @@ import type {
   EvolutionResponse,
   FiguresResponse,
   GraphResponse,
+  NavigateCommand,
   OverviewResponse,
+  ReviewsResponse,
   TablesResponse,
 } from "./types";
 
@@ -36,20 +41,41 @@ export function App() {
   const [citations, setCitations] = useState<CitationsResponse | null>(null);
   const [evolution, setEvolution] = useState<EvolutionResponse | null>(null);
   const [graph, setGraph] = useState<GraphResponse | null>(null);
+  const [reviews, setReviews] = useState<ReviewsResponse | null>(null);
+  const [reviewsOpen, setReviewsOpen] = useState(false);
+  const [highlightReviewId, setHighlightReviewId] = useState<string | null>(null);
+  const [navDirective, setNavDirective] = useState<NavigateCommand | null>(null);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [sseState, setSseState] = useState<"connecting" | "live" | "offline">("connecting");
 
+  // Track interactive state for POST /api/ui-context
+  const uiStateRef = useRef<{
+    compare_figures: string[];
+    selected_figure: string | null;
+    search_query: string;
+    selected_table: string | null;
+  }>({
+    compare_figures: [],
+    selected_figure: null,
+    search_query: "",
+    selected_table: null,
+  });
+  const [uiPing, setUiPing] = useState(0);
+
   const loadCore = useCallback(async (forceRefresh = false) => {
     try {
-      const [ov, figs, tabs] = await Promise.all([
+      const [ov, figs, tabs, revs] = await Promise.all([
         fetchOverview(forceRefresh),
         fetchFigures(),
         fetchTables(),
+        fetchReviews(),
       ]);
       setOverview(ov);
       setFigures(figs);
       setTables(tabs);
+      setReviews(revs);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -86,6 +112,30 @@ export function App() {
     }
   }, []);
 
+  const applyNavigate = useCallback((cmd: NavigateCommand) => {
+    const stamped = { ...cmd, _seq: Date.now() };
+    if (cmd.view) {
+      setView(cmd.view);
+    } else if (cmd.compare_figures?.length || cmd.figure) {
+      setView("figures");
+    } else if (cmd.table || cmd.search_query) {
+      setView("tables");
+    } else if (cmd.analytics_scope) {
+      setView("analytics");
+    }
+    if (cmd.analytics_scope) {
+      setAnalyticsScope(cmd.analytics_scope);
+    }
+    if (typeof cmd.open_reviews === "boolean") {
+      setReviewsOpen(cmd.open_reviews);
+    }
+    if (cmd.review_id) {
+      setHighlightReviewId(cmd.review_id);
+      setReviewsOpen(true);
+    }
+    setNavDirective(stamped);
+  }, []);
+
   useEffect(() => {
     void loadCore(false);
   }, [loadCore]);
@@ -107,11 +157,56 @@ export function App() {
       setSseState("live");
       void loadCore(false);
     });
+    es.addEventListener("overlay_updated", () => {
+      setSseState("live");
+      void loadCore(false);
+    });
+    es.addEventListener("navigate", (ev) => {
+      setSseState("live");
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as NavigateCommand;
+        applyNavigate(parsed);
+      } catch {
+        // Ignore malformed navigate payloads
+      }
+    });
     es.onerror = () => setSseState("offline");
     return () => es.close();
-  }, [loadCore]);
+  }, [loadCore, applyNavigate]);
+
+  // Debounced UI context reporting to POST /api/ui-context
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void postUiContext({
+        view,
+        analytics_scope: analyticsScope,
+        reviews_open: reviewsOpen,
+        ...uiStateRef.current,
+      });
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [view, analyticsScope, reviewsOpen, uiPing]);
+
+  const handleFigureUiState = useCallback(
+    (st: { compare_figures: string[]; selected_figure: string | null }) => {
+      uiStateRef.current.compare_figures = st.compare_figures;
+      uiStateRef.current.selected_figure = st.selected_figure;
+      setUiPing((n) => n + 1);
+    },
+    [],
+  );
+
+  const handleTableUiState = useCallback(
+    (st: { search_query: string; selected_table: string | null }) => {
+      uiStateRef.current.search_query = st.search_query;
+      uiStateRef.current.selected_table = st.selected_table;
+      setUiPing((n) => n + 1);
+    },
+    [],
+  );
 
   const s = overview?.summary;
+  const openReviewCount = reviews?.summary.open ?? overview?.review_summary?.open ?? 0;
 
   return (
     <div className="app-shell">
@@ -170,6 +265,14 @@ export function App() {
         </nav>
 
         <div className="topbar-right">
+          <button
+            type="button"
+            className={`btn-secondary small reviews-trigger ${openReviewCount > 0 ? "has-open" : ""}`}
+            onClick={() => setReviewsOpen(true)}
+          >
+            审阅
+            {openReviewCount > 0 && <span className="badge badge-warn">{openReviewCount}</span>}
+          </button>
           <span className={`sse-dot sse-${sseState}`} title={`SSE: ${sseState}`}>
             {sseState === "live" ? "实时" : sseState === "connecting" ? "连接中" : "断开"}
           </span>
@@ -188,8 +291,20 @@ export function App() {
             {view === "overview" && overview && (
               <OverviewView data={overview} onNavigate={setView} />
             )}
-            {view === "figures" && figures && <FigureView data={figures} />}
-            {view === "tables" && tables && <TableView data={tables} />}
+            {view === "figures" && figures && (
+              <FigureView
+                data={figures}
+                navDirective={navDirective}
+                onUiStateChange={handleFigureUiState}
+              />
+            )}
+            {view === "tables" && tables && (
+              <TableView
+                data={tables}
+                navDirective={navDirective}
+                onUiStateChange={handleTableUiState}
+              />
+            )}
             {view === "analytics" &&
               (analytics ? (
                 <AnalyticsView
@@ -215,6 +330,18 @@ export function App() {
           </>
         )}
       </main>
+
+      <ReviewsDrawer
+        open={reviewsOpen}
+        data={reviews}
+        highlightReviewId={highlightReviewId}
+        onClose={() => {
+          setReviewsOpen(false);
+          setHighlightReviewId(null);
+        }}
+        onJump={applyNavigate}
+        onRefresh={() => void loadCore(false)}
+      />
     </div>
   );
 }

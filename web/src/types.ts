@@ -3,12 +3,16 @@ export interface ChapterBudget {
   max_chars: number | null;
 }
 
+export type FileRole = "body" | "frontmatter" | "backmatter" | "hidden";
+
 export interface ChapterInfo {
   id: string;
   number: number | null;
   is_numbered: boolean;
   zone: string;
+  role?: FileRole;
   title: string;
+  display_title?: string;
   file: string;
   section_count: number;
   char_count: number;
@@ -40,6 +44,74 @@ export interface TodoItem {
   section_title: string;
   context: string;
   context_segments?: TableSegment[];
+  override_title?: string | null;
+  priority?: string | null;
+}
+
+export interface ComparePreset {
+  id: string;
+  title: string;
+  figures: string[];
+}
+
+export interface OverlayCuration {
+  file_roles: Record<string, FileRole>;
+  display_titles: Record<string, string>;
+  exclude_files: string[];
+  figure_tags: Record<string, string[]>;
+  compare_presets: ComparePreset[];
+  extra_stopwords: string[];
+  term_aliases: Record<string, string>;
+  todo_overrides: Record<string, { title?: string; priority?: string }>;
+}
+
+export type ReviewTargetType = "chapter" | "figure" | "table" | "citation" | "todo" | "global";
+export type ReviewCategory = "visual" | "consistency" | "prose" | "structure" | "blind_review";
+export type ReviewSeverity = "error" | "warn" | "suggestion";
+export type ReviewStatus = "open" | "resolved" | "dismissed";
+
+export interface ReviewItem {
+  id: string;
+  target_type: ReviewTargetType;
+  target_id: string;
+  category: ReviewCategory;
+  severity: ReviewSeverity;
+  summary: string;
+  detail: string;
+  evidence_quote: string;
+  status: ReviewStatus;
+  created_by: string;
+  updated_at: string;
+}
+
+export interface ReviewSummary {
+  total: number;
+  open: number;
+  resolved: number;
+  dismissed: number;
+  by_severity_open: Record<ReviewSeverity, number>;
+  by_target: Record<string, number>;
+}
+
+export interface ReviewsResponse {
+  reviews: ReviewItem[];
+  summary: ReviewSummary;
+  curation: OverlayCuration;
+  overlay_updated_at: string;
+  revision: number;
+  updated_at: string;
+}
+
+export interface NavigateCommand {
+  view?: "overview" | "figures" | "tables" | "analytics" | "citations" | "graph";
+  compare_figures?: string[];
+  figure?: string;
+  table?: string;
+  search_query?: string;
+  analytics_scope?: string;
+  open_reviews?: boolean;
+  review_id?: string;
+  _seq?: number;
 }
 
 export interface OverviewResponse {
@@ -81,6 +153,9 @@ export interface OverviewResponse {
     missing_keys: string[];
   };
   external_checks_configured: number;
+  curation?: OverlayCuration;
+  review_summary?: ReviewSummary;
+  overlay_updated_at?: string;
   revision: number;
   updated_at: string;
 }
@@ -149,6 +224,9 @@ export interface FigureItem {
   is_stale: boolean;
   refs: RefContext[];
   ref_count: number;
+  tags?: string[];
+  review_count?: number;
+  open_review_count?: number;
 }
 
 export interface OrphanFigure {
@@ -167,6 +245,7 @@ export interface OrphanFigure {
 export interface FiguresResponse {
   figures: FigureItem[];
   orphan_figures: OrphanFigure[];
+  compare_presets?: ComparePreset[];
   chapters: { id: string; number: number | null; title: string }[];
   revision: number;
   updated_at: string;
@@ -214,6 +293,8 @@ export interface TableItem {
   numeric_tokens: string[];
   refs: RefContext[];
   ref_count: number;
+  review_count?: number;
+  open_review_count?: number;
 }
 
 export interface TablesResponse {
@@ -498,6 +579,7 @@ export interface GraphChapter {
   id: string;
   number: number | null;
   title: string;
+  display_title?: string;
   file: string;
   label_count: number;
   outgoing_refs: number;

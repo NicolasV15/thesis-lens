@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import { copyToClipboard, figureImageUrl } from "../api";
-import type { FigureAsset, FigureItem, FiguresResponse } from "../types";
+import type { ComparePreset, FigureAsset, FigureItem, FiguresResponse, NavigateCommand } from "../types";
 import { MathText } from "./MathText";
 
 interface FigureViewProps {
   data: FiguresResponse;
+  navDirective?: NavigateCommand | null;
+  onUiStateChange?: (state: { compare_figures: string[]; selected_figure: string | null }) => void;
 }
 
 type ScaleMode = "fit-width" | "fit-height" | "physical";
@@ -28,8 +30,21 @@ function formatStale(sec: number): string {
   return `+${(sec / 86400).toFixed(1)}d`;
 }
 
-export function FigureView({ data }: FigureViewProps) {
+function resolveFigureByQuery(figures: FigureItem[], q: string): FigureItem | undefined {
+  const s = q.trim();
+  return figures.find(
+    (f) =>
+      f.id === s ||
+      f.label === s ||
+      f.number === s ||
+      f.labels.includes(s) ||
+      f.assets.some((a) => a.filename === s || a.rel_path === s),
+  );
+}
+
+export function FigureView({ data, navDirective, onUiStateChange }: FigureViewProps) {
   const [chapterFilter, setChapterFilter] = useState("all");
+  const [tagFilter, setTagFilter] = useState("all");
   const [multiOnly, setMultiOnly] = useState(false);
   const [sourceFilter, setSourceFilter] = useState<"all" | "with-source" | "stale" | "no-source">("all");
   const [search, setSearch] = useState("");
@@ -90,21 +105,77 @@ export function FigureView({ data }: FigureViewProps) {
     };
   }, []);
 
+  const allTags = useMemo(() => {
+    const s = new Set<string>();
+    for (const f of data.figures) {
+      for (const t of f.tags ?? []) s.add(t);
+    }
+    return Array.from(s).sort();
+  }, [data.figures]);
+
+  useEffect(() => {
+    if (!navDirective) return;
+    if (navDirective.compare_figures && navDirective.compare_figures.length >= 2) {
+      const keys: string[] = [];
+      for (const q of navDirective.compare_figures.slice(0, 4)) {
+        const found = resolveFigureByQuery(data.figures, q);
+        if (found) keys.push(`${found.id}::0`);
+      }
+      if (keys.length >= 2) {
+        setCompareKeys(keys);
+        setCompareOpen(true);
+      }
+    }
+    if (navDirective.figure) {
+      const found = resolveFigureByQuery(data.figures, navDirective.figure);
+      if (found) {
+        setDetailFig(found);
+        setDetailAssetIdx(0);
+      }
+    }
+  }, [navDirective, data.figures]);
+
+  useEffect(() => {
+    onUiStateChange?.({
+      compare_figures: compareKeys.map((k) => {
+        const fid = k.split("::")[0];
+        const found = data.figures.find((f) => f.id === fid);
+        return found?.label || fid;
+      }),
+      selected_figure: detailFig ? detailFig.label || detailFig.id : null,
+    });
+  }, [compareKeys, detailFig, data.figures, onUiStateChange]);
+
+  const applyPreset = (preset: ComparePreset) => {
+    const keys: string[] = [];
+    for (const q of preset.figures.slice(0, 4)) {
+      const found = resolveFigureByQuery(data.figures, q);
+      if (found) keys.push(`${found.id}::0`);
+    }
+    if (keys.length >= 2) {
+      setCompareKeys(keys);
+      setCompareOpen(true);
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+    }
+  };
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return data.figures.filter((f) => {
       if (chapterFilter !== "all" && f.chapter_id !== chapterFilter) return false;
+      if (tagFilter !== "all" && !(f.tags ?? []).includes(tagFilter)) return false;
       if (multiOnly && !f.is_multi_image) return false;
       if (sourceFilter === "with-source" && !f.has_source) return false;
       if (sourceFilter === "stale" && !f.is_stale) return false;
       if (sourceFilter === "no-source" && f.has_source) return false;
       if (q) {
-        const hay = `${f.number} ${f.label} ${f.caption_zh} ${f.caption_en} ${f.file} ${f.assets.map((a) => a.rel_path).join(" ")}`.toLowerCase();
+        const hay = `${f.number} ${f.label} ${f.caption_zh} ${f.caption_en} ${f.file} ${(f.tags ?? []).join(" ")} ${f.assets.map((a) => a.rel_path).join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [data.figures, chapterFilter, multiOnly, sourceFilter, search]);
+  }, [data.figures, chapterFilter, tagFilter, multiOnly, sourceFilter, search]);
 
   const compareSlots = useMemo<CompareSlot[]>(() => {
     const byId = new Map(data.figures.map((f) => [f.id, f]));
@@ -207,6 +278,21 @@ export function FigureView({ data }: FigureViewProps) {
           <option value="no-source">无关联源码</option>
         </select>
 
+        {allTags.length > 0 && (
+          <select
+            aria-label="按语义标签筛选"
+            value={tagFilter}
+            onChange={(e) => setTagFilter(e.target.value)}
+          >
+            <option value="all">全部标签 ({allTags.length})</option>
+            {allTags.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+        )}
+
         <label className="checkbox-pill">
           <input
             type="checkbox"
@@ -259,6 +345,22 @@ export function FigureView({ data }: FigureViewProps) {
           </button>
         )}
       </section>
+
+      {(data.compare_presets?.length ?? 0) > 0 && (
+        <section className="preset-bar" aria-label="Curated compare presets">
+          <span className="small muted">预设对比：</span>
+          {data.compare_presets!.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className="btn-secondary small"
+              onClick={() => applyPreset(preset)}
+            >
+              {preset.title} ({preset.figures.length})
+            </button>
+          ))}
+        </section>
+      )}
 
       {compareOpen && compareSlots.length >= 2 && (
         <section className="panel compare-workbench" aria-label="Side-by-side figure compare">
@@ -464,6 +566,9 @@ export function FigureView({ data }: FigureViewProps) {
                   {fig.is_multi_image && <span className="badge badge-neutral">{fig.asset_count} 子图</span>}
                   {fig.is_stale && <span className="badge badge-warn">滞后</span>}
                   {!fig.is_stale && fig.has_source && <span className="badge badge-ok">有源码</span>}
+                  {(fig.open_review_count ?? 0) > 0 && (
+                    <span className="badge badge-err">审阅 {fig.open_review_count}</span>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -509,6 +614,15 @@ export function FigureView({ data }: FigureViewProps) {
                     ) : (
                       fig.caption_en
                     )}
+                  </div>
+                )}
+                {(fig.tags?.length ?? 0) > 0 && (
+                  <div className="tag-row">
+                    {fig.tags!.map((tag) => (
+                      <span key={tag} className="badge badge-readonly">
+                        {tag}
+                      </span>
+                    ))}
                   </div>
                 )}
                 <div className="figure-card-foot mono small muted">

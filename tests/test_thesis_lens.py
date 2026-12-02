@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -20,9 +21,10 @@ from thesis_lens.checks import run_external_checks
 from thesis_lens.config import load_config
 from thesis_lens.git_history import compute_git_evolution
 from thesis_lens.graph import compute_reference_graph
+from thesis_lens.mcp_server import run_stdio_server
 from thesis_lens.parser import parse_thesis, search_thesis_numbers_and_text
 from thesis_lens.pdf_assets import AssetManager
-from thesis_lens.server import ThesisLensServer
+from thesis_lens.server import ThesisLensServer, ThesisWorkspace
 from thesis_lens.table_parser import normalize_latex_inline, parse_latex_table
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -437,5 +439,305 @@ def test_phase3_graph_orphans_dangling_and_tokenizer_cleanup(tmp_path: Path) -> 
     tfidf_words = {t["word"].lower() for ch in an["chapter_tfidf"] for t in ch["top_terms"]}
     assert polluted.isdisjoint(wc_words)
     assert polluted.isdisjoint(tfidf_words)
+
+
+def test_phase4_mcp_http_stdio_overlay_reviews_navigate_and_readonly(tmp_path: Path) -> None:
+    before = _snapshot_tree(DEMO_DIR)
+    cfg = load_config(config_path=DEMO_CFG, cache_dir=tmp_path / "p4_cache")
+    server = ThesisLensServer(cfg, host="127.0.0.1", port=0, watch=False)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    base = f"http://127.0.0.1:{server.bound_port}"
+
+    def _mcp_post(payload: dict) -> dict:
+        req = urllib.request.Request(
+            f"{base}/mcp",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8").strip()
+            return json.loads(raw) if raw else {}
+
+    try:
+        # 1. MCP initialize & tools/list over Streamable HTTP
+        init_res = _mcp_post(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-03-26", "clientInfo": {"name": "pytest"}},
+            }
+        )
+        assert init_res["result"]["serverInfo"]["name"] == "thesis-lens"
+
+        list_res = _mcp_post({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tool_names = {tool["name"] for tool in list_res["result"]["tools"]}
+        assert len(tool_names) == 12
+        assert {
+            "thesis_get_overview",
+            "thesis_get_chapter",
+            "thesis_list_figures",
+            "thesis_inspect_figure",
+            "thesis_list_tables",
+            "thesis_search",
+            "thesis_get_diagnostics",
+            "thesis_update_curation",
+            "thesis_upsert_reviews",
+            "thesis_update_review_status",
+            "thesis_navigate",
+            "thesis_get_ui_context",
+        } == tool_names
+
+        # 2. Read tools + include_image PNG base64 block
+        inspect_res = _mcp_post(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "thesis_inspect_figure",
+                    "arguments": {"figure": "fig:array_topology", "dpi": 180, "include_image": True},
+                },
+            }
+        )
+        blocks = inspect_res["result"]["content"]
+        assert inspect_res["result"]["isError"] is False
+        assert len(blocks) == 2
+        assert blocks[0]["type"] == "text"
+        assert blocks[1]["type"] == "image" and blocks[1]["mimeType"] == "image/png"
+        assert len(blocks[1]["data"]) > 100
+
+        # Verify deduplicated pending-slot context (no [PENDING: duplication)
+        ov_res = _mcp_post(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "thesis_get_overview", "arguments": {}},
+            }
+        )
+        ov_data = json.loads(ov_res["result"]["content"][0]["text"])
+        assert all("[PENDING:" not in td["context"] for td in ov_data["todos"])
+        roles_by_file = {c["file"]: c["role"] for c in ov_data["chapters"]}
+        assert roles_by_file["contents/abstract.tex"] == "frontmatter"
+        assert roles_by_file["contents/nomenclature.tex"] == "frontmatter"
+        assert roles_by_file["contents/ch01_intro.tex"] == "body"
+
+        # 3. SSE listener to verify overlay_updated and navigate broadcasts
+        sse_events = []
+
+        def _sse_listener() -> None:
+            with urllib.request.urlopen(f"{base}/api/events", timeout=8) as resp:
+                cur_ev = ""
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="ignore").strip()
+                    if line.startswith("event:"):
+                        cur_ev = line.split(":", 1)[1].strip()
+                    elif line.startswith("data:") and cur_ev:
+                        sse_events.append((cur_ev, json.loads(line.split(":", 1)[1].strip())))
+                        if cur_ev == "navigate":
+                            break
+
+        listener = threading.Thread(target=_sse_listener, daemon=True)
+        listener.start()
+        deadline = time.time() + 3.0
+        while not any(ev == "ready" for ev, _ in sse_events) and time.time() < deadline:
+            time.sleep(0.05)
+
+        # 4. Curation write: file_roles, extra_stopwords, figure_tags, compare_presets, todo_overrides
+        cur_res = _mcp_post(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "thesis_update_curation",
+                    "arguments": {
+                        "patch": {
+                            "file_roles": {"contents/abstract.tex": "frontmatter"},
+                            "display_titles": {"contents/abstract.tex": "中英文摘要"},
+                            "extra_stopwords": ["声学", "FEM"],
+                            "figure_tags": {"fig:array_topology": ["架构图", "单元"]},
+                            "compare_presets": [
+                                {
+                                    "id": "preset-1",
+                                    "title": "拓扑与实测对比",
+                                    "figures": ["fig:array_topology", "fig:measured_sweep"],
+                                }
+                            ],
+                            "todo_overrides": {
+                                "todo-1": {"title": "补充暗室温度标定", "priority": "P0"}
+                            },
+                        }
+                    },
+                },
+            }
+        )
+        assert cur_res["result"]["isError"] is False
+
+        # Verify extra_stopwords took effect in /api/analytics
+        with urllib.request.urlopen(f"{base}/api/analytics?scope=all", timeout=10) as r:
+            an = json.loads(r.read().decode("utf-8"))
+            all_wc = {t["word"] for t in an["word_cloud"]["combined"]}
+            assert "声学" not in all_wc
+            assert "FEM" not in all_wc
+
+        # Verify figure tags & compare presets appear in /api/figures
+        with urllib.request.urlopen(f"{base}/api/figures", timeout=5) as r:
+            figs = json.loads(r.read().decode("utf-8"))
+            assert "架构图" in figs["figures"][0]["tags"]
+            assert len(figs["compare_presets"]) == 1
+
+        # 5. Upsert reviews & reject invalid enum
+        bad_rev = _mcp_post(
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "thesis_upsert_reviews",
+                    "arguments": {
+                        "reviews": [
+                            {
+                                "target_type": "invalid_type",
+                                "target_id": "fig:array_topology",
+                                "category": "visual",
+                                "severity": "warn",
+                                "summary": "Should fail validation",
+                            }
+                        ]
+                    },
+                },
+            }
+        )
+        assert bad_rev["result"]["isError"] is True
+
+        good_rev = _mcp_post(
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "thesis_upsert_reviews",
+                    "arguments": {
+                        "reviews": [
+                            {
+                                "id": "rev-001",
+                                "target_type": "figure",
+                                "target_id": "fig:array_topology",
+                                "category": "visual",
+                                "severity": "warn",
+                                "summary": "增大腔体标注字号",
+                                "evidence_quote": "Cavity A / Cavity B 11pt",
+                            }
+                        ]
+                    },
+                },
+            }
+        )
+        assert good_rev["result"]["isError"] is False
+
+        # Update review status via HTTP POST /api/reviews/status
+        st_req = urllib.request.Request(
+            f"{base}/api/reviews/status",
+            data=json.dumps({"id": "rev-001", "status": "resolved"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(st_req, timeout=5) as r:
+            st_data = json.loads(r.read().decode("utf-8"))
+            assert st_data["ok"] is True and st_data["review"]["status"] == "resolved"
+
+        # 6. UI context round-trip + thesis_navigate SSE broadcast
+        ui_req = urllib.request.Request(
+            f"{base}/api/ui-context",
+            data=json.dumps({"view": "figures", "compare_figures": ["fig:array_topology", "fig:measured_sweep"]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(ui_req, timeout=5) as r:
+            assert json.loads(r.read().decode("utf-8"))["ok"] is True
+
+        ctx_res = _mcp_post(
+            {
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {"name": "thesis_get_ui_context", "arguments": {}},
+            }
+        )
+        ctx_body = json.loads(ctx_res["result"]["content"][0]["text"])
+        assert ctx_body["context"]["view"] == "figures"
+        assert len(ctx_body["context"]["compare_figures"]) == 2
+
+        nav_res = _mcp_post(
+            {
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {
+                    "name": "thesis_navigate",
+                    "arguments": {
+                        "view": "figures",
+                        "compare_figures": ["fig:array_topology", "fig:measured_sweep"],
+                    },
+                },
+            }
+        )
+        assert nav_res["result"]["isError"] is False
+        listener.join(timeout=4.0)
+        assert any(ev == "overlay_updated" for ev, _ in sse_events)
+        nav_events = [data for ev, data in sse_events if ev == "navigate"]
+        assert len(nav_events) == 1
+        assert nav_events[0]["view"] == "figures"
+
+        # 7. Stdio MCP (both proxy mode and direct workspace mode)
+        stdio_in = io.StringIO(
+            json.dumps({"jsonrpc": "2.0", "id": 10, "method": "tools/list", "params": {}})
+            + "\n"
+            + json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "tools/call",
+                    "params": {"name": "thesis_search", "arguments": {"query": "35.15%"}},
+                }
+            )
+            + "\n"
+        )
+        stdio_out = io.StringIO()
+        assert run_stdio_server(server_url=base, stdin=stdio_in, stdout=stdio_out) == 0
+        lines = [json.loads(ln) for ln in stdio_out.getvalue().splitlines() if ln.strip()]
+        assert len(lines) == 2
+        assert len(lines[0]["result"]["tools"]) == 12
+        sr_payload = json.loads(lines[1]["result"]["content"][0]["text"])
+        assert sr_payload["total_hits"] >= 2
+
+        # Direct workspace stdio mode
+        ws_direct = ThesisWorkspace(cfg, watch=False)
+        try:
+            d_in = io.StringIO(json.dumps({"jsonrpc": "2.0", "id": 12, "method": "ping", "params": {}}) + "\n")
+            d_out = io.StringIO()
+            assert run_stdio_server(workspace=ws_direct, stdin=d_in, stdout=d_out) == 0
+            assert json.loads(d_out.getvalue().strip())["result"] == {}
+        finally:
+            ws_direct.close()
+
+        # 8. Disallowed mutations still return 405
+        for method, path in (("POST", "/api/figures"), ("PUT", "/api/reviews/status"), ("DELETE", "/api/overview")):
+            req = urllib.request.Request(f"{base}{path}", method=method, data=b"{}")
+            with pytest.raises(urllib.error.HTTPError) as exc_info:
+                urllib.request.urlopen(req, timeout=5)
+            assert exc_info.value.code == 405
+    finally:
+        server.close()
+        t.join(timeout=3.0)
+
+    # 9. Target demo_thesis directory mtime/size 100% untouched after all overlay + MCP writes
+    after = _snapshot_tree(DEMO_DIR)
+    assert before == after
+
 
 

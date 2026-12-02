@@ -334,11 +334,27 @@ def _snap_snippet_bounds(text: str, pos: int, span_len: int) -> Tuple[int, int]:
     return start, end
 
 
-def _extract_context_snippet(text: str, pos: int, span_len: int = 160) -> Tuple[str, List[Dict[str, str]]]:
+def _extract_context_snippet(
+    text: str,
+    pos: int,
+    span_len: int = 160,
+    mask_span: Optional[Tuple[int, int]] = None,
+    mask_token: str = "【待补】",
+) -> Tuple[str, List[Dict[str, str]]]:
     start, end = _snap_snippet_bounds(text, pos, span_len)
-    chunk = text[start:end].strip()
-    # Strip outer environment wrappers if any
-    chunk = re.sub(r"\\(?:label|centering|vspace|hspace|noindent)\*?(?:\[[^\]]*\])?(?:\{[^}]*\})?", " ", chunk)
+    if mask_span is not None:
+        m_start, m_end = mask_span
+        start = min(start, m_start)
+        end = max(end, m_end)
+        chunk = (text[start:m_start] + mask_token + text[m_end:end]).strip()
+        # Strip any neighboring todo/pending macros in the same paragraph so raw [PENDING: ...] never leaks
+        chunk = re.sub(r"\\(?:pendingdata|todo|TODO)(?:\[[^\]]*\])?\{[^{}]*\}", "【待补】", chunk)
+    else:
+        chunk = text[start:end].strip()
+    # Strip outer environment wrappers and labels/refs if any
+    chunk = re.sub(r"\\begin\{[A-Za-z0-9*_-]+\}(?:\[[^\]]*\])?(?:\{[^}]*\})?", " ", chunk)
+    chunk = re.sub(r"\\end\{[A-Za-z0-9*_-]+\}", " ", chunk)
+    chunk = re.sub(r"\\(?:label|centering|vspace|hspace|noindent|item)\*?(?:\[[^\]]*\])?(?:\{[^}]*\})?", " ", chunk)
     segs, plain, _ = normalize_latex_inline(chunk)
     plain = re.sub(r"\\[A-Za-z]+\*?(?:\[[^\]]*\])?", " ", plain)
     plain = plain.replace("{", "").replace("}", "")
@@ -631,7 +647,13 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                 if not grp:
                     continue
                 content_segs, content_plain, _ = normalize_latex_inline(grp[0])
-                ctx_plain, ctx_segs = _extract_context_snippet(text, tm.start(), span_len=150)
+                ctx_plain, ctx_segs = _extract_context_snippet(
+                    text,
+                    tm.start(),
+                    span_len=150,
+                    mask_span=(tm.start(), grp[1]),
+                    mask_token="【待补】",
+                )
                 todos.append(
                     {
                         "id": f"todo-{len(todos) + 1}",

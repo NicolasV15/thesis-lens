@@ -11,14 +11,14 @@
 ```text
 Target LaTeX Repo (.tex, .bib, figures/, .git)  ──(read-only)──▶  thesis-lens Python Engine
 Optional thesis-lens.yaml + read-only checks    ───────────────▶  (parser / analytics / graph / git)
-                                                                         │
-                                                                         ├──▶ External Cache (~/.cache/thesis-lens/<hash>/)
-                                                                         └──▶ Local HTTP + SSE (127.0.0.1:18180) ──▶ React 19 SPA
+External Overlay (~/.cache/thesis-lens/<hash>/overlay.json) ───▶          │
+                                                                         ├──▶ Local HTTP + SSE (127.0.0.1:18180) ──▶ React 19 SPA
+AI Agent + skills/thesis-lens/SKILL.md  ◀── POST /mcp or stdio ──────────┘
 ```
 
-- **Zero Writes to Target Repo / 目标仓库零写入**: All `pdftoppm` renders and metadata caches are stored externally under `~/.cache/thesis-lens/<hash>/`.
-- **Strict Read-Only HTTP API / 严格只读接口**: Only `GET` and `HEAD` are accepted (`POST`/`PUT`/`DELETE`/`PATCH` return `405 Method Not Allowed`). No LaTeX compile triggers or arbitrary command inputs exist in the UI.
-- **Declarative Decoupling / 声明式解耦**: Works zero-config on standard multi-chapter LaTeX layouts (`\input`/`\include`/`\graphicspath`/`\addbibresource`/`\bibliography`), or with an optional `thesis-lens.yaml` for budgets, figure source directories, custom dictionaries, and read-only external checks.
+- **Zero Writes to Target Repo / 目标仓库零写入**: All `pdftoppm` renders, metadata caches, and external curation/review overlays live under `~/.cache/thesis-lens/<hash>/` (or an explicit `overlay_file` outside `tex_root`).
+- **Strict Read-Only Target Boundary / 严格隔离写边界**: Target `tex_root` is never written to. HTTP `POST` is allowed only on `/mcp`, `/api/reviews/status`, and `/api/ui-context` (all other `POST`/`PUT`/`DELETE`/`PATCH` routes return `405 Method Not Allowed`). No LaTeX compile triggers or arbitrary command inputs exist in the UI.
+- **AI Access (Overlay + MCP + Paired Browser Sync) / AI 协同接入**: Zero-extra-dependency JSON-RPC 2.0 MCP server (`POST /mcp` Streamable HTTP & `thesis-lens mcp` stdio) exposing 12 tools so external agents can curate views, inspect rendered PNG figures, record review findings, and navigate the paired browser live over SSE.
 
 ---
 
@@ -98,13 +98,60 @@ project:
 
 ---
 
+## AI Agent & MCP Integration / MCP 与 Skill 接入
+
+`thesis-lens` ships a zero-extra-dependency JSON-RPC 2.0 MCP server (12 tools) plus a standard agent skill at [skills/thesis-lens/SKILL.md](skills/thesis-lens/SKILL.md).
+
+### Option A: Streamable HTTP (shared with the live workbench & browser SSE)
+
+When `thesis-lens serve` is running on `http://127.0.0.1:18180`, connect any Streamable HTTP MCP client directly to `http://127.0.0.1:18180/mcp`:
+
+```json
+{
+  "mcpServers": {
+    "thesis-lens": {
+      "url": "http://127.0.0.1:18180/mcp"
+    }
+  }
+}
+```
+
+### Option B: Stdio MCP (`thesis-lens mcp`)
+
+For stdio-only MCP clients (Claude Code, Cursor, Codex, Antigravity), either attach directly to a config or proxy to a running workbench via `--server-url` (preserving live `thesis_navigate` and `thesis_get_ui_context`):
+
+```json
+{
+  "mcpServers": {
+    "thesis-lens": {
+      "command": "/path/to/thesis-lens/.venv/bin/thesis-lens",
+      "args": ["mcp", "--config", "/path/to/thesis-lens.yaml"]
+    }
+  }
+}
+```
+
+Or proxy stdio to an already running local workbench:
+
+```bash
+.venv/bin/thesis-lens mcp --server-url http://127.0.0.1:18180
+```
+
+### Exposed MCP Tools (12)
+
+- **Read**: `thesis_get_overview`, `thesis_get_chapter`, `thesis_list_figures`, `thesis_inspect_figure` (optional `include_image=true` PNG block), `thesis_list_tables`, `thesis_search`, `thesis_get_diagnostics`
+- **External Overlay Write**: `thesis_update_curation`, `thesis_upsert_reviews`, `thesis_update_review_status`
+- **Paired Browser UI**: `thesis_navigate`, `thesis_get_ui_context`
+
+---
+
 ## Read-Only REST & SSE API
 
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/api/health` | Server health, version, revision, and read-only status |
-| `GET` | `/api/overview` | Project summary, chapters, budgets, densities, and pending macros |
-| `GET` | `/api/figures` | Parsed figures, physical dims, refs, source attributions, and orphan files |
+| `GET` | `/api/overview` | Project summary, curated chapters, budgets, densities, pending macros, and review summary |
+| `GET` | `/api/figures` | Parsed figures, physical dims, tags, compare presets, refs, source attributions, and orphan files |
 | `GET` | `/api/figures/image?asset_id=...&dpi=180\|300` | Cached PNG render or raster figure image |
 | `GET` | `/api/tables` | Parsed tables with spans, KaTeX segments, complex-macro flags, and raw LaTeX |
 | `GET` | `/api/search?q=...&scope=all\|tables\|prose` | Normalized numeric & keyword search across tables and prose |
@@ -114,7 +161,11 @@ project:
 | `GET` | `/api/citations` | BibTeX year distribution, chapter heatmaps, uncited & missing keys |
 | `GET` | `/api/evolution` | Read-only Git commit history tracking chars, figures, and tables |
 | `GET` | `/api/graph` | Cross-reference `\label` ↔ `\ref` dependency graph, orphan labels, and dangling refs |
-| `GET` | `/api/events` | Server-Sent Events stream (`ready`, `reload`) triggered on target file changes |
+| `GET` | `/api/reviews` | External overlay review ledger and curation snapshot |
+| `POST` | `/api/reviews/status` | Update review status (`open`/`resolved`/`dismissed`) in external `overlay.json` |
+| `POST` / `GET` | `/api/ui-context` | Paired browser UI context reporting / inspection |
+| `POST` / `GET` / `DELETE` | `/mcp` | Streamable HTTP JSON-RPC 2.0 MCP endpoint |
+| `GET` | `/api/events` | Server-Sent Events stream (`ready`, `reload`, `overlay_updated`, `navigate`) |
 
 ---
 

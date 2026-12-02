@@ -37,6 +37,7 @@ class ThesisConfig:
     config_path: Optional[Path]
     config_dir: Path
     cache_dir: Path
+    overlay_file: Optional[Path] = None
     figure_source_dirs: Tuple[Path, ...] = ()
     todo_macros: Tuple[str, ...] = tuple(DEFAULT_TODO_MACROS)
     custom_dict_files: Tuple[Path, ...] = ()
@@ -47,6 +48,12 @@ class ThesisConfig:
     def main_tex_path(self) -> Path:
         return (self.tex_root / self.main_tex).resolve()
 
+    @property
+    def overlay_path(self) -> Path:
+        if self.overlay_file is not None:
+            return self.overlay_file
+        return (self.cache_dir / "overlay.json").resolve()
+
     def to_public_dict(self) -> Dict[str, Any]:
         return {
             "name": self.name,
@@ -54,6 +61,7 @@ class ThesisConfig:
             "main_tex": self.main_tex,
             "config_path": str(self.config_path) if self.config_path else None,
             "cache_dir": str(self.cache_dir),
+            "overlay_path": str(self.overlay_path),
             "figure_source_dirs": [str(p) for p in self.figure_source_dirs],
             "todo_macros": list(self.todo_macros),
             "chapter_budgets": {
@@ -197,6 +205,16 @@ def load_config(
             )
 
         ext_cache = compute_cache_dir(tex_root, cache_dir)
+        overlay_file: Optional[Path] = None
+        if proj.get("overlay_file"):
+            cand = _resolve_rel(cfg_dir, str(proj["overlay_file"]))
+            try:
+                cand.relative_to(tex_root.resolve())
+                raise ValueError(f"overlay_file must live outside tex_root ({tex_root})")
+            except ValueError as exc:
+                if "must live outside" in str(exc):
+                    raise
+            overlay_file = cand
         return ThesisConfig(
             name=name,
             tex_root=tex_root,
@@ -204,6 +222,7 @@ def load_config(
             config_path=resolved_cfg,
             config_dir=cfg_dir,
             cache_dir=ext_cache,
+            overlay_file=overlay_file,
             figure_source_dirs=tuple(fig_src_dirs),
             todo_macros=todo_macros,
             custom_dict_files=tuple(custom_dicts),

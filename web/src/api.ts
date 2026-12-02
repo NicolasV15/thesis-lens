@@ -7,6 +7,9 @@ import type {
   GraphResponse,
   KwicResponse,
   OverviewResponse,
+  ReviewItem,
+  ReviewStatus,
+  ReviewsResponse,
   SearchResponse,
   TablesResponse,
 } from "./types";
@@ -54,6 +57,37 @@ export function fetchEvolution(): Promise<EvolutionResponse> {
 
 export function fetchGraph(): Promise<GraphResponse> {
   return fetchJson<GraphResponse>("/api/graph");
+}
+
+export function fetchReviews(): Promise<ReviewsResponse> {
+  return fetchJson<ReviewsResponse>("/api/reviews");
+}
+
+export async function updateReviewStatus(
+  id: string,
+  status: ReviewStatus,
+): Promise<{ ok: boolean; review: ReviewItem }> {
+  const res = await fetch("/api/reviews/status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, status }),
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+  }
+  return (await res.json()) as { ok: boolean; review: ReviewItem };
+}
+
+export async function postUiContext(payload: Record<string, unknown>): Promise<void> {
+  try {
+    await fetch("/api/ui-context", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    // Ignore transient network errors during background context reporting
+  }
 }
 
 export function searchThesis(

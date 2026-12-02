@@ -18,12 +18,19 @@ function budgetState(chars: number, min: number | null, max: number | null): "ok
   return "ok";
 }
 
+const ROLE_LABELS: Record<string, string> = {
+  body: "正文",
+  frontmatter: "前置",
+  backmatter: "后置",
+};
+
 export function OverviewView({ data, onNavigate }: OverviewViewProps) {
   const [checks, setChecks] = useState<ExternalCheckResult[]>([]);
   const [checksLoading, setChecksLoading] = useState(false);
   const [checksError, setChecksError] = useState<string | null>(null);
   const [expandedCheck, setExpandedCheck] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [chapterRoleFilter, setChapterRoleFilter] = useState<"body" | "all">("body");
 
   const loadChecks = async (refresh = false) => {
     if (data.external_checks_configured === 0) return;
@@ -45,9 +52,13 @@ export function OverviewView({ data, onNavigate }: OverviewViewProps) {
   }, [data.revision, data.external_checks_configured]);
 
   const s = data.summary;
+  const visibleAllChapters = data.chapters.filter((c) => c.role !== "hidden");
+  const bodyChapters = visibleAllChapters.filter((c) => (c.role ?? (c.is_numbered ? "body" : "frontmatter")) === "body");
+  const displayedChapters =
+    chapterRoleFilter === "body" && bodyChapters.length > 0 ? bodyChapters : visibleAllChapters;
   const maxChapterChars = Math.max(
     1,
-    ...data.chapters.map((c) => Math.max(c.char_count, c.budget?.max_chars ?? 0)),
+    ...displayedChapters.map((c) => Math.max(c.char_count, c.budget?.max_chars ?? 0)),
   );
 
   const handleCopy = async (id: string, value: string) => {
@@ -103,7 +114,27 @@ export function OverviewView({ data, onNavigate }: OverviewViewProps) {
       <section className="panel">
         <div className="panel-header">
           <h2 id="chapter-stats-caption">章节体量、预算与密度</h2>
-          <span className="badge badge-neutral">{data.chapters.length} 文档</span>
+          <div className="compare-controls">
+            {bodyChapters.length > 0 && bodyChapters.length < visibleAllChapters.length && (
+              <div className="segmented" role="group" aria-label="文档范围">
+                <button
+                  type="button"
+                  aria-pressed={chapterRoleFilter === "body"}
+                  onClick={() => setChapterRoleFilter("body")}
+                >
+                  正文 ({bodyChapters.length})
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={chapterRoleFilter === "all"}
+                  onClick={() => setChapterRoleFilter("all")}
+                >
+                  全部 ({visibleAllChapters.length})
+                </button>
+              </div>
+            )}
+            <span className="badge badge-neutral">{displayedChapters.length} 文档</span>
+          </div>
         </div>
         <div tabIndex={0} role="region" aria-labelledby="chapter-stats-caption" className="table-scroll">
           <table className="data-table">
@@ -120,7 +151,7 @@ export function OverviewView({ data, onNavigate }: OverviewViewProps) {
               </tr>
             </thead>
             <tbody>
-              {data.chapters.map((ch) => {
+              {displayedChapters.map((ch) => {
                 const state = ch.budget
                   ? budgetState(ch.char_count, ch.budget.min_chars, ch.budget.max_chars)
                   : "ok";
@@ -131,31 +162,41 @@ export function OverviewView({ data, onNavigate }: OverviewViewProps) {
                 const maxPct = ch.budget?.max_chars
                   ? Math.min(100, (ch.budget.max_chars / maxChapterChars) * 100)
                   : null;
+                const titleText = ch.display_title || ch.title;
 
                 return (
                   <tr key={`${ch.file}-${ch.id}`}>
                     <th scope="row" className="chapter-cell">
                       <span className="chapter-title">
                         {ch.number !== null ? `第${ch.number}章 ` : ""}
-                        {ch.title}
+                        {titleText}
+                        {chapterRoleFilter === "all" && ch.role && ch.role !== "body" && (
+                          <span className="badge badge-neutral" style={{ marginLeft: 6 }}>
+                            {ROLE_LABELS[ch.role] ?? ch.role}
+                          </span>
+                        )}
                       </span>
                       <span className="mono muted small">{ch.file}</span>
                     </th>
                     <td className="num mono">{formatNum(ch.char_count)}</td>
                     <td className="budget-col">
-                      <div className="budget-track" title={ch.budget ? `${ch.budget.min_chars ?? 0}–${ch.budget.max_chars ?? "∞"}` : undefined}>
-                        {minPct !== null && maxPct !== null && (
-                          <div
-                            className="budget-band"
-                            style={{ left: `${minPct}%`, width: `${Math.max(1, maxPct - minPct)}%` }}
-                          />
-                        )}
-                        <div className={`budget-fill budget-${state}`} style={{ width: `${fillPct}%` }} />
-                      </div>
-                      {ch.budget && (
-                        <div className="budget-meta mono">
-                          {formatNum(ch.budget.min_chars ?? 0)}–{ch.budget.max_chars ? formatNum(ch.budget.max_chars) : "∞"}
-                        </div>
+                      {ch.budget ? (
+                        <>
+                          <div className="budget-track" title={`${ch.budget.min_chars ?? 0}–${ch.budget.max_chars ?? "∞"}`}>
+                            {minPct !== null && maxPct !== null && (
+                              <div
+                                className="budget-band"
+                                style={{ left: `${minPct}%`, width: `${Math.max(1, maxPct - minPct)}%` }}
+                              />
+                            )}
+                            <div className={`budget-fill budget-${state}`} style={{ width: `${fillPct}%` }} />
+                          </div>
+                          <div className="budget-meta mono">
+                            {formatNum(ch.budget.min_chars ?? 0)}–{ch.budget.max_chars ? formatNum(ch.budget.max_chars) : "∞"}
+                          </div>
+                        </>
+                      ) : (
+                        <span className="muted small">—</span>
                       )}
                     </td>
                     <td className="num mono">{ch.figure_count}</td>
@@ -190,10 +231,16 @@ export function OverviewView({ data, onNavigate }: OverviewViewProps) {
                   <li key={item.id} className="todo-item">
                     <div className="todo-head">
                       <div className="todo-head-main">
+                        {item.priority && (
+                          <span className={`badge mono ${item.priority === "P0" ? "badge-err" : "badge-warn"}`}>
+                            {item.priority}
+                          </span>
+                        )}
                         <span className="badge badge-warn mono">\{item.macro}</span>
                         <span className="todo-section">
-                          {item.chapter_num !== null ? `第${item.chapter_num}章 · ` : ""}
-                          {item.section_title}
+                          {item.override_title
+                            ? item.override_title
+                            : `${item.chapter_num !== null ? `第${item.chapter_num}章 · ` : ""}${item.section_title}`}
                         </span>
                       </div>
                       <button

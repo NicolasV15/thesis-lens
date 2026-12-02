@@ -22,6 +22,15 @@ from .checks import run_external_checks
 from .config import ThesisConfig
 from .git_history import compute_git_evolution
 from .graph import compute_reference_graph
+from .mcp_server import TOOL_DEFINITIONS, ThesisLensMCP
+from .overlay import (
+    OverlayStore,
+    infer_file_role,
+    resolve_display_title,
+    resolve_figure_tags,
+    resolve_todo_override,
+    summarize_reviews,
+)
 from .parser import parse_thesis, search_thesis_numbers_and_text
 from .pdf_assets import AssetManager
 
@@ -46,6 +55,7 @@ class ThesisWorkspace:
     def __init__(self, config: ThesisConfig, watch: bool = True, poll_interval: float = 1.0):
         self.config = config
         self.asset_manager = AssetManager(config)
+        self.overlay = OverlayStore(config.overlay_path)
         self._lock = threading.RLock()
         self._snapshot: Dict[str, Any] = {}
         self._checks_cache: Optional[List[Dict[str, Any]]] = None
@@ -53,6 +63,7 @@ class ThesisWorkspace:
         self._citations_cache: Optional[Dict[str, Any]] = None
         self._evolution_cache: Optional[Dict[str, Any]] = None
         self._graph_cache: Optional[Dict[str, Any]] = None
+        self._ui_context: Dict[str, Any] = {}
         self._fingerprint: str = ""
         self._updated_at: str = ""
         self._revision: int = 0
@@ -62,6 +73,7 @@ class ThesisWorkspace:
         self._watch = watch
         self._poll_interval = poll_interval
         self._watcher_thread: Optional[threading.Thread] = None
+        self.mcp = ThesisLensMCP(self)
 
         self.refresh_snapshot(force=True)
         if self._watch:
@@ -139,12 +151,13 @@ class ThesisWorkspace:
         return results
 
     def get_analytics(self, scope: str = "all") -> Dict[str, Any]:
+        curation = self.overlay.get_curation()
         with self._lock:
             cached = self._analytics_cache.get(scope)
             if cached is not None:
                 return cached
             snap = self._snapshot
-        result = compute_analytics(snap, self.config, scope=scope)
+        result = compute_analytics(snap, self.config, scope=scope, curation=curation)
         with self._lock:
             self._analytics_cache[scope] = result
         return result
@@ -179,9 +192,196 @@ class ThesisWorkspace:
                 return self._graph_cache
             snap = self._snapshot
         result = compute_reference_graph(snap)
+        curation = self.overlay.get_curation()
+        for ch in result.get("chapters", []):
+            ch["display_title"] = resolve_display_title(ch["file"], ch["title"], curation)
         with self._lock:
             self._graph_cache = result
         return result
+
+    def get_overview_payload(self) -> Dict[str, Any]:
+        snap = self.get_snapshot()
+        meta = self.get_meta()
+        ov_data = self.overlay.get()
+        curation = ov_data["curation"]
+        reviews = ov_data["reviews"]
+
+        enriched_chapters: List[Dict[str, Any]] = []
+        for ch in snap["chapters"]:
+            role = infer_file_role(ch["file"], ch["zone"], ch["is_numbered"], curation)
+            display_title = resolve_display_title(ch["file"], ch["title"], curation)
+            enriched_chapters.append({**ch, "role": role, "display_title": display_title})
+
+        enriched_todos: List[Dict[str, Any]] = []
+        for td in snap["todos"]:
+            override = resolve_todo_override(td, curation)
+            enriched_todos.append(
+                {
+                    **td,
+                    "override_title": override.get("title") if override else None,
+                    "priority": override.get("priority") if override else None,
+                }
+            )
+
+        return {
+            "project": snap["project"],
+            "summary": snap["summary"],
+            "chapters": enriched_chapters,
+            "todos": enriched_todos,
+            "bib_summary": {
+                "entry_count": snap["bib"]["entry_count"],
+                "cited_count": snap["bib"]["cited_count"],
+                "uncited_count": len(snap["bib"]["uncited_keys"]),
+                "missing_count": len(snap["bib"]["missing_keys"]),
+                "missing_keys": snap["bib"]["missing_keys"],
+            },
+            "external_checks_configured": len(self.config.external_checks),
+            "curation": curation,
+            "review_summary": summarize_reviews(reviews),
+            "overlay_updated_at": ov_data["updated_at"],
+            **meta,
+        }
+
+    def get_figures_payload(self) -> Dict[str, Any]:
+        snap = self.get_snapshot()
+        ov_data = self.overlay.get()
+        curation = ov_data["curation"]
+        reviews = ov_data["reviews"]
+        open_revs_by_key: Dict[str, int] = {}
+        all_revs_by_key: Dict[str, int] = {}
+        for r in reviews:
+            if r.get("target_type") == "figure":
+                tid = str(r.get("target_id", ""))
+                all_revs_by_key[tid] = all_revs_by_key.get(tid, 0) + 1
+                if r.get("status") == "open":
+                    open_revs_by_key[tid] = open_revs_by_key.get(tid, 0) + 1
+
+        enriched_figs: List[Dict[str, Any]] = []
+        for fig in snap["figures"]:
+            keys = {fig["id"], fig["label"], fig["number"], *fig.get("labels", [])}
+            keys.discard("")
+            tags = resolve_figure_tags(fig, curation)
+            enriched_figs.append(
+                {
+                    **fig,
+                    "tags": tags,
+                    "review_count": sum(all_revs_by_key.get(k, 0) for k in keys),
+                    "open_review_count": sum(open_revs_by_key.get(k, 0) for k in keys),
+                }
+            )
+
+        return {
+            "figures": enriched_figs,
+            "orphan_figures": snap["orphan_figures"],
+            "compare_presets": curation.get("compare_presets", []),
+            "chapters": [
+                {
+                    "id": c["id"],
+                    "number": c["number"],
+                    "title": resolve_display_title(c["file"], c["title"], curation),
+                }
+                for c in snap["chapters"]
+                if c["figure_count"] > 0
+            ],
+            **self.get_meta(),
+        }
+
+    def get_tables_payload(self) -> Dict[str, Any]:
+        snap = self.get_snapshot()
+        ov_data = self.overlay.get()
+        curation = ov_data["curation"]
+        reviews = ov_data["reviews"]
+        open_revs_by_key: Dict[str, int] = {}
+        all_revs_by_key: Dict[str, int] = {}
+        for r in reviews:
+            if r.get("target_type") == "table":
+                tid = str(r.get("target_id", ""))
+                all_revs_by_key[tid] = all_revs_by_key.get(tid, 0) + 1
+                if r.get("status") == "open":
+                    open_revs_by_key[tid] = open_revs_by_key.get(tid, 0) + 1
+
+        enriched_tabs: List[Dict[str, Any]] = []
+        for tab in snap["tables"]:
+            keys = {tab["id"], tab["label"], tab["number"], *tab.get("labels", [])}
+            keys.discard("")
+            enriched_tabs.append(
+                {
+                    **tab,
+                    "review_count": sum(all_revs_by_key.get(k, 0) for k in keys),
+                    "open_review_count": sum(open_revs_by_key.get(k, 0) for k in keys),
+                }
+            )
+
+        return {
+            "tables": enriched_tabs,
+            "chapters": [
+                {
+                    "id": c["id"],
+                    "number": c["number"],
+                    "title": resolve_display_title(c["file"], c["title"], curation),
+                }
+                for c in snap["chapters"]
+                if c["table_count"] > 0
+            ],
+            **self.get_meta(),
+        }
+
+    def get_reviews_payload(self) -> Dict[str, Any]:
+        ov_data = self.overlay.get()
+        reviews = ov_data["reviews"]
+        return {
+            "reviews": reviews,
+            "summary": summarize_reviews(reviews),
+            "curation": ov_data["curation"],
+            "overlay_updated_at": ov_data["updated_at"],
+            **self.get_meta(),
+        }
+
+    def _on_overlay_mutated(self) -> None:
+        with self._lock:
+            self._analytics_cache = {}
+            self._graph_cache = None
+            self._revision += 1
+            self._updated_at = datetime.now(timezone.utc).isoformat()
+        self.broadcast("overlay_updated", self.get_meta())
+
+    def update_curation(self, patch: Dict[str, Any], replace: bool = False) -> Dict[str, Any]:
+        updated = self.overlay.update_curation(patch, replace=replace)
+        self._on_overlay_mutated()
+        return updated
+
+    def upsert_reviews(self, items: List[Dict[str, Any]]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        updated, upserted = self.overlay.upsert_reviews(items)
+        self._on_overlay_mutated()
+        return updated, upserted
+
+    def update_review_status(self, review_id: str, status: str) -> Dict[str, Any]:
+        item = self.overlay.update_review_status(review_id, status)
+        self._on_overlay_mutated()
+        return item
+
+    def dispatch_navigate(self, payload: Dict[str, Any]) -> int:
+        with self._sub_lock:
+            count = len(self._subscribers)
+        self.broadcast("navigate", payload)
+        return count
+
+    def set_ui_context(self, ctx: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock:
+            self._ui_context = {
+                **ctx,
+                "reported_at": datetime.now(timezone.utc).isoformat(),
+            }
+            return dict(self._ui_context)
+
+    def get_ui_context(self) -> Dict[str, Any]:
+        with self._sub_lock:
+            connected = len(self._subscribers)
+        with self._lock:
+            return {
+                "connected_browsers": connected,
+                "context": dict(self._ui_context),
+            }
 
     def subscribe(self) -> queue.Queue[str]:
         q: queue.Queue[str] = queue.Queue(maxsize=32)
@@ -238,19 +438,101 @@ def _make_handler(workspace: ThesisWorkspace, web_dist: Optional[Path]):
             if self.command != "HEAD":
                 self.wfile.write(body)
 
+        def _read_json_body(self, max_bytes: int = 2 * 1024 * 1024) -> Any:
+            raw_len = self.headers.get("Content-Length", "0")
+            try:
+                length = int(raw_len)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > max_bytes:
+                raise ValueError("Invalid or oversized request body")
+            raw = self.rfile.read(length)
+            return json.loads(raw.decode("utf-8"))
+
         def _send_method_not_allowed(self) -> None:
             self._send_json(
-                {"error": "thesis-lens is strictly read-only; only GET and HEAD are allowed."},
+                {
+                    "error": "Target LaTeX repo is strictly read-only; POST is only allowed on /mcp, /api/reviews/status, and /api/ui-context."
+                },
                 status=HTTPStatus.METHOD_NOT_ALLOWED,
             )
 
         def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+
+            if path == "/mcp":
+                try:
+                    body = self._read_json_body()
+                except (ValueError, json.JSONDecodeError) as exc:
+                    self._send_json(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": None,
+                            "error": {"code": -32700, "message": f"Parse error: {exc}"},
+                        },
+                        status=400,
+                    )
+                    return
+
+                if isinstance(body, list):
+                    responses = []
+                    for item in body:
+                        resp_obj, _ = workspace.mcp.handle_jsonrpc(item)
+                        if resp_obj is not None:
+                            responses.append(resp_obj)
+                    if not responses:
+                        self.send_response(HTTPStatus.ACCEPTED)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    self._send_json(responses, status=200)
+                    return
+
+                resp_obj, status_code = workspace.mcp.handle_jsonrpc(body)
+                if resp_obj is None:
+                    self.send_response(HTTPStatus.ACCEPTED)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self._send_json(resp_obj, status=status_code)
+                return
+
+            if path == "/api/reviews/status":
+                try:
+                    body = self._read_json_body()
+                    if not isinstance(body, dict):
+                        raise ValueError("Expected JSON object")
+                    rid = str(body.get("id") or "").strip()
+                    st = str(body.get("status") or "").strip()
+                    updated = workspace.update_review_status(rid, st)
+                    self._send_json({"ok": True, "review": updated})
+                except KeyError as exc:
+                    self._send_json({"error": str(exc)}, status=404)
+                except (ValueError, json.JSONDecodeError) as exc:
+                    self._send_json({"error": str(exc)}, status=400)
+                return
+
+            if path == "/api/ui-context":
+                try:
+                    body = self._read_json_body()
+                    if not isinstance(body, dict):
+                        raise ValueError("Expected JSON object")
+                    stored = workspace.set_ui_context(body)
+                    self._send_json({"ok": True, "context": stored})
+                except (ValueError, json.JSONDecodeError) as exc:
+                    self._send_json({"error": str(exc)}, status=400)
+                return
+
             self._send_method_not_allowed()
 
         def do_PUT(self) -> None:
             self._send_method_not_allowed()
 
         def do_DELETE(self) -> None:
+            if urlparse(self.path).path == "/mcp":
+                self._send_json({"ok": True})
+                return
             self._send_method_not_allowed()
 
         def do_PATCH(self) -> None:
@@ -264,6 +546,17 @@ def _make_handler(workspace: ThesisWorkspace, web_dist: Optional[Path]):
             path = parsed.path
             params = parse_qs(parsed.query)
 
+            if path == "/mcp":
+                self._send_json(
+                    {
+                        "name": "thesis-lens",
+                        "version": __version__,
+                        "protocol": "mcp-streamable-http",
+                        "tools": len(TOOL_DEFINITIONS),
+                    }
+                )
+                return
+
             if path == "/api/health":
                 meta = workspace.get_meta()
                 self._send_json(
@@ -271,6 +564,7 @@ def _make_handler(workspace: ThesisWorkspace, web_dist: Optional[Path]):
                         "status": "ok",
                         "version": __version__,
                         "read_only": True,
+                        "mcp_enabled": True,
                         "project": workspace.config.name,
                         "tex_root": str(workspace.config.tex_root),
                         **meta,
@@ -281,41 +575,11 @@ def _make_handler(workspace: ThesisWorkspace, web_dist: Optional[Path]):
             if path == "/api/overview":
                 if params.get("refresh", ["0"])[0] == "1":
                     workspace.refresh_snapshot(force=True)
-                snap = workspace.get_snapshot()
-                meta = workspace.get_meta()
-                self._send_json(
-                    {
-                        "project": snap["project"],
-                        "summary": snap["summary"],
-                        "chapters": snap["chapters"],
-                        "todos": snap["todos"],
-                        "bib_summary": {
-                            "entry_count": snap["bib"]["entry_count"],
-                            "cited_count": snap["bib"]["cited_count"],
-                            "uncited_count": len(snap["bib"]["uncited_keys"]),
-                            "missing_count": len(snap["bib"]["missing_keys"]),
-                            "missing_keys": snap["bib"]["missing_keys"],
-                        },
-                        "external_checks_configured": len(workspace.config.external_checks),
-                        **meta,
-                    }
-                )
+                self._send_json(workspace.get_overview_payload())
                 return
 
             if path == "/api/figures":
-                snap = workspace.get_snapshot()
-                self._send_json(
-                    {
-                        "figures": snap["figures"],
-                        "orphan_figures": snap["orphan_figures"],
-                        "chapters": [
-                            {"id": c["id"], "number": c["number"], "title": c["title"]}
-                            for c in snap["chapters"]
-                            if c["figure_count"] > 0
-                        ],
-                        **workspace.get_meta(),
-                    }
-                )
+                self._send_json(workspace.get_figures_payload())
                 return
 
             if path == "/api/figures/image":
@@ -352,18 +616,15 @@ def _make_handler(workspace: ThesisWorkspace, web_dist: Optional[Path]):
                 return
 
             if path == "/api/tables":
-                snap = workspace.get_snapshot()
-                self._send_json(
-                    {
-                        "tables": snap["tables"],
-                        "chapters": [
-                            {"id": c["id"], "number": c["number"], "title": c["title"]}
-                            for c in snap["chapters"]
-                            if c["table_count"] > 0
-                        ],
-                        **workspace.get_meta(),
-                    }
-                )
+                self._send_json(workspace.get_tables_payload())
+                return
+
+            if path == "/api/reviews":
+                self._send_json(workspace.get_reviews_payload())
+                return
+
+            if path == "/api/ui-context":
+                self._send_json(workspace.get_ui_context())
                 return
 
             if path == "/api/search":
