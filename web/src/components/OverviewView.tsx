@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { copyToClipboard, fetchChecks } from "../api";
 import type { ExternalCheckResult, OverviewResponse } from "../types";
+import { MathText } from "./MathText";
 
 interface OverviewViewProps {
   data: OverviewResponse;
@@ -188,21 +189,36 @@ export function OverviewView({ data, onNavigate }: OverviewViewProps) {
                 return (
                   <li key={item.id} className="todo-item">
                     <div className="todo-head">
-                      <span className="badge badge-warn mono">\{item.macro}</span>
-                      <span className="todo-section">
-                        {item.chapter_num !== null ? `第${item.chapter_num}章 · ` : ""}
-                        {item.section_title}
-                      </span>
+                      <div className="todo-head-main">
+                        <span className="badge badge-warn mono">\{item.macro}</span>
+                        <span className="todo-section">
+                          {item.chapter_num !== null ? `第${item.chapter_num}章 · ` : ""}
+                          {item.section_title}
+                        </span>
+                      </div>
                       <button
                         type="button"
-                        className="btn-ghost mono small"
+                        className="btn-ghost mono small todo-loc-btn"
+                        title={loc}
                         onClick={() => void handleCopy(item.id, loc)}
                       >
                         {copiedId === item.id ? "已复制" : loc}
                       </button>
                     </div>
-                    <div className="todo-text">{item.text}</div>
-                    <div className="todo-context">{item.context}</div>
+                    <div className="todo-text">
+                      {item.text_segments?.length ? (
+                        <MathText segments={item.text_segments} />
+                      ) : (
+                        item.text
+                      )}
+                    </div>
+                    <div className="todo-context">
+                      {item.context_segments?.length ? (
+                        <MathText segments={item.context_segments} />
+                      ) : (
+                        item.context
+                      )}
+                    </div>
                   </li>
                 );
               })}

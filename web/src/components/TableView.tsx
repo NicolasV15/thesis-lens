@@ -59,9 +59,21 @@ function TableCard({
             </span>
           </div>
           <div id={captionId} className="caption-zh">
-            {table.caption_zh || table.caption_en || "(无表题)"}
+            {table.caption_zh_segments?.length ? (
+              <MathText segments={table.caption_zh_segments} />
+            ) : (
+              table.caption_zh || table.caption_en || "(无表题)"
+            )}
           </div>
-          {table.caption_en && table.caption_zh && <div className="caption-en">{table.caption_en}</div>}
+          {table.caption_en && table.caption_zh && (
+            <div className="caption-en">
+              {table.caption_en_segments?.length ? (
+                <MathText segments={table.caption_en_segments} />
+              ) : (
+                table.caption_en
+              )}
+            </div>
+          )}
         </div>
 
         <div className="table-actions">

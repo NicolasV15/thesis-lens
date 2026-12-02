@@ -17,8 +17,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
+from .analytics import compute_analytics, compute_citation_analytics, query_kwic
 from .checks import run_external_checks
 from .config import ThesisConfig
+from .git_history import compute_git_evolution
 from .parser import parse_thesis, search_thesis_numbers_and_text
 from .pdf_assets import AssetManager
 
@@ -46,6 +48,9 @@ class ThesisWorkspace:
         self._lock = threading.RLock()
         self._snapshot: Dict[str, Any] = {}
         self._checks_cache: Optional[List[Dict[str, Any]]] = None
+        self._analytics_cache: Dict[str, Dict[str, Any]] = {}
+        self._citations_cache: Optional[Dict[str, Any]] = None
+        self._evolution_cache: Optional[Dict[str, Any]] = None
         self._fingerprint: str = ""
         self._updated_at: str = ""
         self._revision: int = 0
@@ -104,6 +109,9 @@ class ThesisWorkspace:
             self._revision += 1
             self._updated_at = datetime.now(timezone.utc).isoformat()
             self._checks_cache = None
+            self._analytics_cache = {}
+            self._citations_cache = None
+            self._evolution_cache = None
             return True
 
     def get_snapshot(self) -> Dict[str, Any]:
@@ -126,6 +134,41 @@ class ThesisWorkspace:
         with self._lock:
             self._checks_cache = results
         return results
+
+    def get_analytics(self, scope: str = "all") -> Dict[str, Any]:
+        with self._lock:
+            cached = self._analytics_cache.get(scope)
+            if cached is not None:
+                return cached
+            snap = self._snapshot
+        result = compute_analytics(snap, self.config, scope=scope)
+        with self._lock:
+            self._analytics_cache[scope] = result
+        return result
+
+    def get_kwic(self, word: str, scope: str = "all") -> Dict[str, Any]:
+        snap = self.get_snapshot()
+        return query_kwic(snap, word=word, scope=scope)
+
+    def get_citations(self) -> Dict[str, Any]:
+        with self._lock:
+            if self._citations_cache is not None:
+                return self._citations_cache
+            snap = self._snapshot
+        result = compute_citation_analytics(snap)
+        with self._lock:
+            self._citations_cache = result
+        return result
+
+    def get_evolution(self) -> Dict[str, Any]:
+        with self._lock:
+            if self._evolution_cache is not None:
+                return self._evolution_cache
+            summary = self._snapshot.get("summary")
+        result = compute_git_evolution(self.config, current_summary=summary)
+        with self._lock:
+            self._evolution_cache = result
+        return result
 
     def subscribe(self) -> queue.Queue[str]:
         q: queue.Queue[str] = queue.Queue(maxsize=32)
@@ -324,6 +367,29 @@ def _make_handler(workspace: ThesisWorkspace, web_dist: Optional[Path]):
                 refresh = params.get("refresh", ["0"])[0] == "1"
                 results = workspace.get_checks(refresh=refresh)
                 self._send_json({"checks": results, **workspace.get_meta()})
+                return
+
+            if path == "/api/analytics":
+                scope = params.get("scope", ["all"])[0] or "all"
+                res = workspace.get_analytics(scope=scope)
+                self._send_json({**res, **workspace.get_meta()})
+                return
+
+            if path == "/api/kwic":
+                word = params.get("word", [""])[0]
+                scope = params.get("scope", ["all"])[0] or "all"
+                res = workspace.get_kwic(word=word, scope=scope)
+                self._send_json({**res, **workspace.get_meta()})
+                return
+
+            if path == "/api/citations":
+                res = workspace.get_citations()
+                self._send_json({**res, **workspace.get_meta()})
+                return
+
+            if path == "/api/evolution":
+                res = workspace.get_evolution()
+                self._send_json({**res, **workspace.get_meta()})
                 return
 
             if path == "/api/events":

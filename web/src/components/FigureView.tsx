@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import { copyToClipboard, figureImageUrl } from "../api";
 import type { FigureAsset, FigureItem, FiguresResponse } from "../types";
+import { MathText } from "./MathText";
 
 interface FigureViewProps {
   data: FiguresResponse;
@@ -366,8 +367,22 @@ export function FigureView({ data }: FigureViewProps) {
                   </div>
 
                   <div className="compare-meta">
-                    <div className="caption-zh">{fig.caption_zh || fig.caption_en || "(无图题)"}</div>
-                    {fig.caption_en && fig.caption_zh && <div className="caption-en">{fig.caption_en}</div>}
+                    <div className="caption-zh">
+                      {fig.caption_zh_segments?.length ? (
+                        <MathText segments={fig.caption_zh_segments} />
+                      ) : (
+                        fig.caption_zh || fig.caption_en || "(无图题)"
+                      )}
+                    </div>
+                    {fig.caption_en && fig.caption_zh && (
+                      <div className="caption-en">
+                        {fig.caption_en_segments?.length ? (
+                          <MathText segments={fig.caption_en_segments} />
+                        ) : (
+                          fig.caption_en
+                        )}
+                      </div>
+                    )}
                     <div className="meta-line mono small">
                       <span>{formatDims(asset)}</span>
                       {asset.aspect_ratio && <span>AR {asset.aspect_ratio}</span>}
@@ -481,11 +496,19 @@ export function FigureView({ data }: FigureViewProps) {
 
               <div className="figure-card-body">
                 <div className="caption-zh clamp-2" title={fig.caption_zh}>
-                  {fig.caption_zh || fig.caption_en || "(无图题)"}
+                  {fig.caption_zh_segments?.length ? (
+                    <MathText segments={fig.caption_zh_segments} />
+                  ) : (
+                    fig.caption_zh || fig.caption_en || "(无图题)"
+                  )}
                 </div>
                 {fig.caption_en && fig.caption_zh && (
                   <div className="caption-en clamp-1" title={fig.caption_en}>
-                    {fig.caption_en}
+                    {fig.caption_en_segments?.length ? (
+                      <MathText segments={fig.caption_en_segments} />
+                    ) : (
+                      fig.caption_en
+                    )}
                   </div>
                 )}
                 <div className="figure-card-foot mono small muted">
@@ -594,8 +617,22 @@ export function FigureView({ data }: FigureViewProps) {
                   <div className="detail-side">
                     <div className="detail-block">
                       <div className="detail-k">图题</div>
-                      <div className="caption-zh">{detailFig.caption_zh || "—"}</div>
-                      {detailFig.caption_en && <div className="caption-en">{detailFig.caption_en}</div>}
+                      <div className="caption-zh">
+                        {detailFig.caption_zh_segments?.length ? (
+                          <MathText segments={detailFig.caption_zh_segments} />
+                        ) : (
+                          detailFig.caption_zh || "—"
+                        )}
+                      </div>
+                      {detailFig.caption_en && (
+                        <div className="caption-en">
+                          {detailFig.caption_en_segments?.length ? (
+                            <MathText segments={detailFig.caption_en_segments} />
+                          ) : (
+                            detailFig.caption_en
+                          )}
+                        </div>
+                      )}
                     </div>
                     <div className="detail-block">
                       <div className="detail-k">资源与物理尺寸</div>

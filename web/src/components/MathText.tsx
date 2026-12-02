@@ -33,6 +33,12 @@ function renderHighlightedText(text: string, query: string): ReactNode {
   return parts;
 }
 
+const KATEX_MACROS: Record<string, string> = {
+  "\\upmu": "\\mu",
+  "\\um": "\\,\\mu\\mathrm{m}",
+  "\\degree": "^\\circ",
+};
+
 export function MathText({ segments, highlight = "" }: MathTextProps) {
   if (!segments.length) return <span className="muted">—</span>;
 
@@ -44,6 +50,7 @@ export function MathText({ segments, highlight = "" }: MathTextProps) {
             throwOnError: false,
             displayMode: false,
             strict: false,
+            macros: KATEX_MACROS,
           });
           return (
             <span

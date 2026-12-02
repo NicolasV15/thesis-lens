@@ -7,6 +7,8 @@ project:
   todo_macros:
     - "pendingdata"
     - "todo"
+  custom_dict_files:
+    - "thesis/contents/nomenclature.tex"
   chapter_budgets:
     ch01_intro.tex:
       min_chars: 400

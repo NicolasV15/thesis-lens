@@ -145,7 +145,118 @@ SAFE_INLINE_MACROS = {
     "checkmark",
     "ding",
     "shortstack",
+    "texorpdfstring",
+    "textcircled",
+    "upmu",
+    "rightarrow",
+    "leftarrow",
+    "leftrightarrow",
+    "Rightarrow",
+    "Leftarrow",
+    "to",
+    "mapsto",
+    "textnormal",
+    "textup",
+    "textsl",
+    "underline",
 }
+
+CIRCLED_DIGITS = {
+    "1": "①",
+    "2": "②",
+    "3": "③",
+    "4": "④",
+    "5": "⑤",
+    "6": "⑥",
+    "7": "⑦",
+    "8": "⑧",
+    "9": "⑨",
+    "10": "⑩",
+    "11": "⑪",
+    "12": "⑫",
+    "13": "⑬",
+    "14": "⑭",
+    "15": "⑮",
+    "16": "⑯",
+    "17": "⑰",
+    "18": "⑱",
+    "19": "⑲",
+    "20": "⑳",
+}
+
+MATH_SYMBOL_PLAIN_MAP = [
+    (r"\leftrightarrow", "↔"),
+    (r"\Leftrightarrow", "⇔"),
+    (r"\rightarrow", "→"),
+    (r"\leftarrow", "←"),
+    (r"\Rightarrow", "⇒"),
+    (r"\Leftarrow", "⇐"),
+    (r"\mapsto", "↦"),
+    (r"\upmu", "μ"),
+    (r"\times", "×"),
+    (r"\cdot", "·"),
+    (r"\pm", "±"),
+    (r"\mp", "∓"),
+    (r"\leq", "≤"),
+    (r"\geq", "≥"),
+    (r"\le", "≤"),
+    (r"\ge", "≥"),
+    (r"\neq", "≠"),
+    (r"\approx", "≈"),
+    (r"\sim", "~"),
+    (r"\infty", "∞"),
+    (r"\circ", "°"),
+    (r"\degree", "°"),
+    (r"\Delta", "Δ"),
+    (r"\Omega", "Ω"),
+    (r"\alpha", "α"),
+    (r"\beta", "β"),
+    (r"\gamma", "γ"),
+    (r"\delta", "δ"),
+    (r"\eta", "η"),
+    (r"\theta", "θ"),
+    (r"\lambda", "λ"),
+    (r"\mu", "μ"),
+    (r"\pi", "π"),
+    (r"\sigma", "σ"),
+    (r"\phi", "φ"),
+    (r"\omega", "ω"),
+]
+
+MATH_SPACING_RE = re.compile(r"\\[,;:!]\s*")
+
+
+def _math_to_plain(inner_math: str) -> str:
+    """Convert LaTeX math expression into clean human-readable plain text for search/snippets."""
+    out = inner_math
+    # Replace math symbols BEFORE unwrapping \mathrm{W} so \upmu\mathrm{W} doesn't glue into \upmuW
+    for macro, sym in MATH_SYMBOL_PLAIN_MAP:
+        out = re.sub(re.escape(macro) + r"(?![A-Za-z])", lambda _m, s=sym: s, out)
+    out = re.sub(r"\\to(?![A-Za-z])", "→", out)
+    out = _replace_macro_calls(out, "mathrm", 1, lambda a: a[0])
+    out = _replace_macro_calls(out, "mathbf", 1, lambda a: a[0])
+    out = _replace_macro_calls(out, "mathit", 1, lambda a: a[0])
+    out = _replace_macro_calls(out, "mathsf", 1, lambda a: a[0])
+    out = _replace_macro_calls(out, "mathcal", 1, lambda a: a[0])
+    out = _replace_macro_calls(out, "text", 1, lambda a: a[0])
+    out = _replace_macro_calls(out, "textrm", 1, lambda a: a[0])
+    out = _replace_macro_calls(out, "textbf", 1, lambda a: a[0])
+    out = out.replace(r"\,", " ").replace(r"\;", " ").replace(r"\:", " ").replace(r"\!", "")
+    out = out.replace(r"\quad", " ").replace(r"\qquad", " ")
+    out = out.replace(r"\%", "%").replace(r"\_", "_").replace(r"\&", "&").replace(r"\#", "#")
+    out = re.sub(r"\s*%\b", "%", out)
+    out = re.sub(r"(\d)\s+%", r"\1%", out)
+    out = re.sub(r"[ \t]+", " ", out)
+    return out.strip()
+
+
+def normalize_search_text(text: str) -> str:
+    """Normalize percentage/unit spacing and LaTeX escapes for consistent search matching."""
+    out = text.replace(r"\%", "%").replace(r"\,", " ").replace(r"\;", " ").replace(r"\:", " ")
+    out = out.replace(r"\quad", " ").replace(r"\qquad", " ").replace("~", " ")
+    out = re.sub(r"(\d)\s+%", r"\1%", out)
+    out = re.sub(r"[ \t]+", " ", out)
+    return out.strip().lower()
 
 COMPLEX_ENV_RE = re.compile(r"\\begin\{(tabular|tabularx|array|tikzpicture|minipage)\}")
 NUMERIC_TOKEN_RE = re.compile(
@@ -512,6 +623,12 @@ def normalize_latex_inline(raw: str) -> Tuple[List[Dict[str, str]], str, List[st
     if r"\rotatebox" in s or r"\includegraphics" in s:
         notes.append("graphics or rotated box inside cell")
 
+    # Normalize common text/PDF macros before math tokenization
+    s = _replace_macro_calls(s, "texorpdfstring", 2, lambda a: a[0])
+    s = _replace_macro_calls(
+        s, "textcircled", 1, lambda a: CIRCLED_DIGITS.get(a[0].strip(), f"({a[0].strip()})")
+    )
+
     # Normalize siunitx macros first
     s = _replace_macro_calls(s, "SI", 2, lambda a: f"{a[0].strip()} {_format_si_unit(a[1])}")
     s = _replace_macro_calls(s, "qty", 2, lambda a: f"{a[0].strip()} {_format_si_unit(a[1])}")
@@ -524,6 +641,7 @@ def normalize_latex_inline(raw: str) -> Tuple[List[Dict[str, str]], str, List[st
     s = _replace_macro_calls(s, "thead", 1, lambda a: a[0].replace(r"\\", "\n"))
     s = _replace_macro_calls(s, "shortstack", 1, lambda a: a[0].replace(r"\\", "\n"))
     s = _replace_macro_calls(s, "textcolor", 2, lambda a: a[1])
+    s = _replace_macro_calls(s, "underline", 1, lambda a: a[0])
     s = _replace_macro_calls(s, "cite", 1, lambda a: f"[{a[0]}]")
     s = _replace_macro_calls(s, "citep", 1, lambda a: f"[{a[0]}]")
     s = _replace_macro_calls(s, "citet", 1, lambda a: f"[{a[0]}]")
@@ -544,12 +662,19 @@ def normalize_latex_inline(raw: str) -> Tuple[List[Dict[str, str]], str, List[st
 
     def _clean_text(chunk: str) -> str:
         t = chunk
+        t = _replace_macro_calls(t, "texorpdfstring", 2, lambda a: a[0])
+        t = _replace_macro_calls(
+            t, "textcircled", 1, lambda a: CIRCLED_DIGITS.get(a[0].strip(), f"({a[0].strip()})")
+        )
         t = _replace_macro_calls(t, "textbf", 1, lambda a: a[0])
         t = _replace_macro_calls(t, "textit", 1, lambda a: a[0])
         t = _replace_macro_calls(t, "emph", 1, lambda a: a[0])
         t = _replace_macro_calls(t, "texttt", 1, lambda a: a[0])
         t = _replace_macro_calls(t, "textrm", 1, lambda a: a[0])
         t = _replace_macro_calls(t, "textsf", 1, lambda a: a[0])
+        t = _replace_macro_calls(t, "textnormal", 1, lambda a: a[0])
+        t = _replace_macro_calls(t, "textup", 1, lambda a: a[0])
+        t = _replace_macro_calls(t, "textsl", 1, lambda a: a[0])
         t = _replace_macro_calls(t, "text", 1, lambda a: a[0])
         t = _replace_macro_calls(t, "textsubscript", 1, lambda a: a[0])
         t = _replace_macro_calls(t, "textsuperscript", 1, lambda a: a[0])
@@ -558,9 +683,14 @@ def normalize_latex_inline(raw: str) -> Tuple[List[Dict[str, str]], str, List[st
         t = _replace_macro_calls(t, "ref", 1, lambda a: f"#{a[0]}")
         t = _replace_macro_calls(t, "eqref", 1, lambda a: f"({a[0]})")
         t = re.sub(r"\\(?:footnotesize|scriptsize|small|tiny|normalsize|large|bfseries|itshape|centering|raggedright|raggedleft)\b", "", t)
+        t = t.replace(r"\qquad", " ").replace(r"\quad", " ").replace(r"\enspace", " ").replace(r"\thinspace", " ")
         t = t.replace(r"\%", "%").replace(r"\_", "_").replace(r"\&", "&").replace(r"\#", "#").replace(r"\$", "$")
+        t = t.replace(r"\,", " ").replace(r"\;", " ").replace(r"\:", " ").replace(r"\!", "")
+        for macro, sym in MATH_SYMBOL_PLAIN_MAP:
+            t = re.sub(re.escape(macro) + r"(?![A-Za-z])", lambda _m, rep=sym: rep, t)
         t = t.replace(r"\newline", "\n").replace(r"\\", "\n")
         t = t.replace("~", " ").replace("--", "–").replace("---", "—")
+        t = re.sub(r"(\d)\s+%", r"\1%", t)
         t = re.sub(r"[ \t]+", " ", t)
         return t
 
@@ -569,7 +699,6 @@ def normalize_latex_inline(raw: str) -> Tuple[List[Dict[str, str]], str, List[st
     for m in token_re.finditer(s):
         if m.start() > last:
             txt_raw = s[last : m.start()]
-            # Check for bold or pending wrapper
             is_pending = r"\pendingdata" in txt_raw or r"\todo" in txt_raw
             is_bold = r"\textbf" in txt_raw or r"\bfseries" in txt_raw
             cleaned = _clean_text(txt_raw)
@@ -583,8 +712,10 @@ def normalize_latex_inline(raw: str) -> Tuple[List[Dict[str, str]], str, List[st
         else:
             inner_math = expr[2:-2].strip()
         if inner_math:
-            segments.append({"type": "math", "value": inner_math})
-            plain_parts.append(inner_math)
+            # Normalize KaTeX-unsafe \upmu -> \mu in math segment while preserving LaTeX
+            katex_math = re.sub(r"\\upmu(?![A-Za-z])", lambda _m: r"\mu", inner_math)
+            segments.append({"type": "math", "value": katex_math})
+            plain_parts.append(_math_to_plain(inner_math))
         last = m.end()
 
     if last < len(s):
@@ -598,6 +729,7 @@ def normalize_latex_inline(raw: str) -> Tuple[List[Dict[str, str]], str, List[st
             plain_parts.append(cleaned)
 
     plain = re.sub(r"[ \t]+", " ", " ".join(p.strip() for p in plain_parts if p.strip())).strip()
+    plain = re.sub(r"(\d)\s+%", r"\1%", plain)
     dedup_notes = list(dict.fromkeys(notes))
     return segments, plain, dedup_notes
 

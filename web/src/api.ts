@@ -1,6 +1,10 @@
 import type {
+  AnalyticsResponse,
   ChecksResponse,
+  CitationsResponse,
+  EvolutionResponse,
   FiguresResponse,
+  KwicResponse,
   OverviewResponse,
   SearchResponse,
   TablesResponse,
@@ -28,6 +32,23 @@ export function fetchTables(): Promise<TablesResponse> {
 
 export function fetchChecks(refresh = false): Promise<ChecksResponse> {
   return fetchJson<ChecksResponse>(refresh ? "/api/checks?refresh=1" : "/api/checks");
+}
+
+export function fetchAnalytics(scope = "all"): Promise<AnalyticsResponse> {
+  return fetchJson<AnalyticsResponse>(`/api/analytics?scope=${encodeURIComponent(scope)}`);
+}
+
+export function fetchKwic(word: string, scope = "all"): Promise<KwicResponse> {
+  const params = new URLSearchParams({ word, scope });
+  return fetchJson<KwicResponse>(`/api/kwic?${params.toString()}`);
+}
+
+export function fetchCitations(): Promise<CitationsResponse> {
+  return fetchJson<CitationsResponse>("/api/citations");
+}
+
+export function fetchEvolution(): Promise<EvolutionResponse> {
+  return fetchJson<EvolutionResponse>("/api/evolution");
 }
 
 export function searchThesis(

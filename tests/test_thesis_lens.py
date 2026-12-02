@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import threading
 import time
 import urllib.error
@@ -14,12 +15,14 @@ from typing import Dict, Tuple
 
 import pytest
 
+from thesis_lens.analytics import compute_analytics, compute_citation_analytics, query_kwic
 from thesis_lens.checks import run_external_checks
 from thesis_lens.config import load_config
+from thesis_lens.git_history import compute_git_evolution
 from thesis_lens.parser import parse_thesis, search_thesis_numbers_and_text
 from thesis_lens.pdf_assets import AssetManager
 from thesis_lens.server import ThesisLensServer
-from thesis_lens.table_parser import parse_latex_table
+from thesis_lens.table_parser import normalize_latex_inline, parse_latex_table
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEMO_DIR = REPO_ROOT / "examples" / "demo_thesis"
@@ -226,6 +229,25 @@ def test_server_endpoints_readonly_enforcement_and_sse(tmp_path: Path) -> None:
             chk = json.loads(r.read().decode("utf-8"))
             assert chk["checks"][0]["status"] == "pass"
 
+        with urllib.request.urlopen(f"{base}/api/analytics?scope=all", timeout=10) as r:
+            an = json.loads(r.read().decode("utf-8"))
+            assert len(an["word_cloud"]["zh_terms"]) > 0
+            assert len(an["chapter_tfidf"]) == 3
+            assert len(an["similarity_matrix"]["matrix"]) == 3
+
+        with urllib.request.urlopen(f"{base}/api/kwic?word=FEM&scope=all", timeout=5) as r:
+            kw = json.loads(r.read().decode("utf-8"))
+            assert kw["total_occurrences"] >= 2
+
+        with urllib.request.urlopen(f"{base}/api/citations", timeout=5) as r:
+            cits = json.loads(r.read().decode("utf-8"))
+            assert cits["summary"]["entry_count"] == 6
+            assert cits["summary"]["uncited_count"] == 1
+
+        with urllib.request.urlopen(f"{base}/api/evolution", timeout=5) as r:
+            evo = json.loads(r.read().decode("utf-8"))
+            assert evo["available"] is False
+
         # Strictly read-only: POST/PUT/DELETE must return 405
         for method in ("POST", "PUT", "DELETE"):
             req = urllib.request.Request(f"{base}/api/overview", method=method, data=b"{}")
@@ -263,3 +285,108 @@ def test_server_endpoints_readonly_enforcement_and_sse(tmp_path: Path) -> None:
     finally:
         server.close()
         t.join(timeout=3.0)
+
+
+def test_phase1_inline_math_search_and_escape_fixes(tmp_path: Path) -> None:
+    # Verify \upmu, \rightarrow, \texorpdfstring, \textcircled, and \, spacing normalization
+    sample = r"\texorpdfstring{双腔}{Dual} \textcircled{1} \quad (0.29\,V) $0.29\,\mathrm{V}\rightarrow 3.3\,\mathrm{V}$ $12.5\,\upmu\mathrm{W}$ $35.15\,\%$"
+    segs, plain, notes = normalize_latex_inline(sample)
+    assert notes == []
+    assert "双腔" in plain and "Dual" not in plain
+    assert "①" in plain
+    assert "(0.29 V)" in plain
+    assert "→" in plain and "ightarrow" not in plain
+    assert "12.5 μW" in plain
+    assert "35.15%" in plain
+    # Math segment normalizes \upmu -> \mu for KaTeX
+    math_vals = [s["value"] for s in segs if s["type"] == "math"]
+    assert any(r"\mu" in mv and r"\upmu" not in mv for mv in math_vals)
+
+    # Search for 35.15% must match both 35.15\,\% (ch01) and 35.15\% (ch02)
+    cfg = load_config(config_path=DEMO_CFG, cache_dir=tmp_path / "cache")
+    snap = parse_thesis(cfg, AssetManager(cfg))
+    sr = search_thesis_numbers_and_text(snap, "35.15%")
+    assert len(sr["prose_hits"]) >= 2
+    assert all("ightarrow" not in s["text"] for s in snap["prose_sentences"])
+
+
+def test_phase2_analytics_jieba_and_fallback_and_citations(tmp_path: Path) -> None:
+    cfg = load_config(config_path=DEMO_CFG, cache_dir=tmp_path / "cache")
+    snap = parse_thesis(cfg, AssetManager(cfg))
+
+    an_jieba = compute_analytics(snap, cfg, scope="all", use_jieba=True)
+    an_fallback = compute_analytics(snap, cfg, scope="all", use_jieba=False)
+
+    assert an_jieba["word_cloud"]["tokenizer"] == "jieba"
+    assert an_fallback["word_cloud"]["tokenizer"] == "fallback"
+    assert len(an_jieba["word_cloud"]["zh_terms"]) > 0
+    assert len(an_fallback["word_cloud"]["zh_terms"]) > 0
+    assert an_jieba["word_cloud"]["custom_dict_size"] >= 3
+
+    # Scope switching (abstract vs ch01)
+    an_abs = compute_analytics(snap, cfg, scope="abstract", use_jieba=True)
+    assert an_abs["word_cloud"]["scope"] == "abstract"
+    assert len(an_abs["word_cloud"]["combined"]) > 0
+
+    # TF-IDF & similarity matrix
+    assert len(an_jieba["chapter_tfidf"]) == 3
+    sim = an_jieba["similarity_matrix"]["matrix"]
+    assert len(sim) == 3 and sim[0][0] == 1.0 and sim[1][1] == 1.0
+
+    # Acronym lifecycle detects repeated expansion of FEM and unused AMR
+    acr_by_name = {a["acronym"]: a for a in an_jieba["acronyms"]}
+    assert "FEM" in acr_by_name
+    assert acr_by_name["FEM"]["status"] == "repeated_expansion"
+    assert acr_by_name["AMR"]["status"] == "unused"
+
+    # KWIC query
+    kw = query_kwic(snap, "FEM", scope="all")
+    assert kw["total_occurrences"] >= 2
+    assert len(kw["hits"]) >= 2
+
+    # Citation analytics
+    cits = compute_citation_analytics(snap)
+    assert cits["summary"]["entry_count"] == 6
+    assert cits["summary"]["cited_count"] == 5
+    assert cits["summary"]["uncited_count"] == 1
+    assert cits["uncited_entries"][0]["key"] == "unused2019archive"
+    assert len(cits["year_histogram"]) >= 5
+
+
+def test_phase2_git_evolution_on_temp_repo(tmp_path: Path) -> None:
+    # 1. Non-git dir returns available=False gracefully
+    nongit = tmp_path / "plain_thesis"
+    shutil.copytree(DEMO_DIR, nongit)
+    cfg_plain = load_config(config_path=nongit / "thesis-lens.yaml", cache_dir=tmp_path / "c1")
+    evo_plain = compute_git_evolution(cfg_plain)
+    assert evo_plain["available"] is False
+
+    # 2. Initialized multi-commit repo returns accurate evolution timeline
+    repo_dir = nongit / "thesis"
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test Author",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test Author",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True, env=env)
+    subprocess.run(["git", "-C", str(repo_dir), "add", "."], check=True, capture_output=True, env=env)
+    subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "initial draft"], check=True, capture_output=True, env=env)
+
+    ch3 = repo_dir / "contents" / "ch03_experiments.tex"
+    ch3.write_text(
+        ch3.read_text(encoding="utf-8") + "\n新增一组宽带验证段落用于测试演化曲线增长。\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repo_dir), "add", "."], check=True, capture_output=True, env=env)
+    subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "expand ch03"], check=True, capture_output=True, env=env)
+
+    snap = parse_thesis(cfg_plain, AssetManager(cfg_plain))
+    evo = compute_git_evolution(cfg_plain, current_summary=snap["summary"])
+    assert evo["available"] is True
+    assert evo["commit_count"] == 2
+    assert evo["commits"][-1]["figure_count"] == 3
+    assert evo["commits"][-1]["table_count"] == 3
+    assert evo["commits"][-1]["estimated_chars"] == snap["summary"]["total_chars"]
+

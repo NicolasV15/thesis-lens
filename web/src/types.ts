@@ -30,6 +30,7 @@ export interface TodoItem {
   id: string;
   macro: string;
   text: string;
+  text_segments?: TableSegment[];
   raw: string;
   file: string;
   line: number;
@@ -38,6 +39,7 @@ export interface TodoItem {
   chapter_title: string;
   section_title: string;
   context: string;
+  context_segments?: TableSegment[];
 }
 
 export interface OverviewResponse {
@@ -132,6 +134,8 @@ export interface FigureItem {
   labels: string[];
   caption_zh: string;
   caption_en: string;
+  caption_zh_segments?: TableSegment[];
+  caption_en_segments?: TableSegment[];
   file: string;
   line: number;
   chapter_id: string;
@@ -191,6 +195,8 @@ export interface TableItem {
   labels: string[];
   caption_zh: string;
   caption_en: string;
+  caption_zh_segments?: TableSegment[];
+  caption_en_segments?: TableSegment[];
   file: string;
   line: number;
   chapter_id: string;
@@ -266,6 +272,222 @@ export interface ExternalCheckResult {
 
 export interface ChecksResponse {
   checks: ExternalCheckResult[];
+  revision: number;
+  updated_at: string;
+}
+
+export interface WordCloudTerm {
+  word: string;
+  count: number;
+  weight: number;
+  lang: "zh" | "en";
+  is_acronym: boolean;
+  chapter_count: number;
+}
+
+export interface ScopeOption {
+  id: string;
+  label: string;
+}
+
+export interface ChapterTfidf {
+  chapter_id: string;
+  chapter_num: number | null;
+  chapter_title: string;
+  top_terms: { word: string; score: number; count: number; lang: "zh" | "en" }[];
+}
+
+export interface SimilarityMatrix {
+  chapters: { id: string; number: number | null; title: string }[];
+  matrix: number[][];
+}
+
+export interface NgramRepetition {
+  phrase: string;
+  count: number;
+  chapter_count: number;
+  lang: "zh" | "en";
+  samples: {
+    file: string;
+    line: number;
+    chapter_id: string;
+    chapter_num: number | null;
+    chapter_title: string;
+    text: string;
+  }[];
+}
+
+export interface ParagraphStats {
+  count: number;
+  mean: number;
+  median: number;
+  p90: number;
+  max: number;
+  long_threshold: number;
+  long_count: number;
+  buckets: { label: string; count: number }[];
+  long_paragraphs: {
+    file: string;
+    line: number;
+    chapter_id: string;
+    chapter_num: number | null;
+    chapter_title: string;
+    char_count: number;
+    preview: string;
+  }[];
+}
+
+export interface AcronymItem {
+  acronym: string;
+  definition: string;
+  defined_in_nomenclature: boolean;
+  total_mentions: number;
+  chapters_used: number;
+  expansion_count: number;
+  status: "ok" | "repeated_expansion" | "used_before_expansion" | "undefined" | "unused";
+  first_occurrence: {
+    file: string;
+    line: number;
+    chapter_id: string;
+    chapter_num: number | null;
+    chapter_title: string;
+  } | null;
+  expansions: {
+    file: string;
+    line: number;
+    chapter_id: string;
+    chapter_num: number | null;
+    chapter_title: string;
+    full_form: string;
+  }[];
+}
+
+export interface AnalyticsResponse {
+  word_cloud: {
+    scope: string;
+    tokenizer: "jieba" | "fallback";
+    custom_dict_size: number;
+    available_scopes: ScopeOption[];
+    zh_terms: WordCloudTerm[];
+    en_terms: WordCloudTerm[];
+    combined: WordCloudTerm[];
+  };
+  chapter_tfidf: ChapterTfidf[];
+  similarity_matrix: SimilarityMatrix;
+  ngram_repetitions: NgramRepetition[];
+  paragraphs: ParagraphStats;
+  acronyms: AcronymItem[];
+  revision: number;
+  updated_at: string;
+}
+
+export interface KwicResponse {
+  word: string;
+  scope: string;
+  total_occurrences: number;
+  chapter_counts: {
+    chapter_id: string;
+    chapter_num: number | null;
+    chapter_title: string;
+    count: number;
+  }[];
+  hits: {
+    file: string;
+    line: number;
+    chapter_id: string;
+    chapter_num: number | null;
+    chapter_title: string;
+    text: string;
+    match_count: number;
+  }[];
+}
+
+export interface CitationsResponse {
+  summary: {
+    entry_count: number;
+    cited_count: number;
+    uncited_count: number;
+    missing_count: number;
+    total_cite_events: number;
+    median_year: number | null;
+    recent_5y_pct: number;
+    unknown_year_total: number;
+    unknown_year_cited: number;
+  };
+  year_histogram: { year: number; total: number; cited: number }[];
+  entry_types: { type: string; count: number }[];
+  chapters: {
+    id: string;
+    number: number | null;
+    title: string;
+    cite_count: number;
+    unique_cite_count: number;
+    cite_density_per_10k: number;
+  }[];
+  top_refs: {
+    key: string;
+    title: string;
+    author: string;
+    year: number | null;
+    type: string;
+    total_cites: number;
+    chapter_counts: Record<string, number>;
+  }[];
+  chapter_year_heatmap: {
+    chapter_id: string;
+    chapter_num: number | null;
+    chapter_title: string;
+    total_cites: number;
+    bands: Record<string, number>;
+  }[];
+  uncited_entries: {
+    key: string;
+    type: string;
+    year: number | null;
+    title: string;
+    author: string;
+    file: string;
+  }[];
+  missing_citations: {
+    key: string;
+    count: number;
+    locations: {
+      file: string;
+      line: number;
+      chapter_id: string;
+      chapter_num: number | null;
+      chapter_title: string;
+    }[];
+  }[];
+  revision: number;
+  updated_at: string;
+}
+
+export interface EvolutionCommit {
+  hash: string;
+  short_hash: string;
+  date: string;
+  date_day: string;
+  author: string;
+  subject: string;
+  added_lines: number;
+  deleted_lines: number;
+  files_changed: number;
+  estimated_chars: number;
+  figure_count: number;
+  table_count: number;
+  equation_count: number;
+  net_lines: number;
+}
+
+export interface EvolutionResponse {
+  available: boolean;
+  reason: string | null;
+  branch: string | null;
+  commit_count: number;
+  first_date?: string;
+  last_date?: string;
+  commits: EvolutionCommit[];
   revision: number;
   updated_at: string;
 }

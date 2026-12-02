@@ -13,6 +13,7 @@ from .table_parser import (
     extract_bracket,
     extract_numeric_tokens,
     normalize_latex_inline,
+    normalize_search_text,
     parse_latex_table,
 )
 
@@ -75,8 +76,8 @@ def _find_matching_env_end(text: str, env_name: str, search_from: int) -> Option
     return None
 
 
-def _extract_caption_pair(block: str) -> Tuple[str, str]:
-    """Extract (primary/zh caption, secondary/en caption) from \\bicaption or \\caption."""
+def _extract_caption_pair(block: str) -> Tuple[str, str, List[Dict[str, str]], List[Dict[str, str]]]:
+    """Extract (zh_plain, en_plain, zh_segments, en_segments) from \\bicaption or \\caption."""
     m_bi = re.search(r"\\bicaption(?![A-Za-z])", block)
     if m_bi:
         cur = m_bi.end()
@@ -90,9 +91,9 @@ def _extract_caption_pair(block: str) -> Tuple[str, str]:
             if opt2:
                 cur = opt2[1]
             g2 = extract_braced(block, cur)
-            _, zh_plain, _ = normalize_latex_inline(g1[0])
-            _, en_plain, _ = normalize_latex_inline(g2[0]) if g2 else ([], "", [])
-            return zh_plain, en_plain
+            zh_segs, zh_plain, _ = normalize_latex_inline(g1[0])
+            en_segs, en_plain, _ = normalize_latex_inline(g2[0]) if g2 else ([], "", [])
+            return zh_plain, en_plain, zh_segs, en_segs
 
     m_cap = re.search(r"\\caption\*?(?![A-Za-z])", block)
     if m_cap:
@@ -102,10 +103,10 @@ def _extract_caption_pair(block: str) -> Tuple[str, str]:
             cur = opt[1]
         g1 = extract_braced(block, cur)
         if g1:
-            _, plain, _ = normalize_latex_inline(g1[0])
-            return plain, ""
+            segs, plain, _ = normalize_latex_inline(g1[0])
+            return plain, "", segs, []
 
-    return "", ""
+    return "", "", [], []
 
 
 def _resolve_tex_include(tex_root: Path, current_dir: Path, raw_target: str) -> Optional[Path]:
@@ -156,10 +157,15 @@ def _clean_prose_text(raw: str) -> str:
     # Remove labels and formatting declarations
     s = re.sub(r"\\(?:label|centering|vspace|hspace|noindent|clearpage|newpage|tableofcontents|listoffigures|listoftables|maketitle|copyrightpage|frontmatter|mainmatter|backmatter|printbibliography)\*?(?:\[[^\]]*\])?(?:\{[^}]*\})?", " ", s)
     _, plain, _ = normalize_latex_inline(s)
-    # Remove remaining lone commands like \chapter{...} wrappers
-    plain = re.sub(r"\\(?:chapter|section|subsection|subsubsection|paragraph)\*?(?:\[[^\]]*\])?\{([^}]*)\}", r"\1", plain)
+    # Remove remaining lone commands like \chapter{...} wrappers safely via lambda
+    plain = re.sub(
+        r"\\(?:chapter|section|subsection|subsubsection|paragraph)\*?(?:\[[^\]]*\])?\{([^}]*)\}",
+        lambda m: m.group(1),
+        plain,
+    )
     plain = re.sub(r"\\[A-Za-z]+\*?(?:\[[^\]]*\])?", " ", plain)
     plain = plain.replace("{", "").replace("}", "")
+    plain = re.sub(r"(\d)\s+%", r"\1%", plain)
     plain = re.sub(r"[ \t]+", " ", plain)
     return plain.strip()
 
@@ -254,7 +260,7 @@ def _extract_subcaptions(fig_body: str, num_images: int) -> List[str]:
 
     caps = []
     for m in re.finditer(r"\\begin\{subfigure\}.*?\\end\{subfigure\}", fig_body, re.S):
-        c1, _ = _extract_caption_pair(m.group(0))
+        c1, _, _, _ = _extract_caption_pair(m.group(0))
         caps.append(c1)
     if len(caps) == num_images:
         return caps
@@ -276,16 +282,61 @@ def _match_budget(budgets: Dict[str, ChapterBudget], rel_file: str) -> Optional[
     return None
 
 
-def _extract_context_snippet(text: str, pos: int, span_len: int = 160) -> str:
+def _snap_snippet_bounds(text: str, pos: int, span_len: int) -> Tuple[int, int]:
+    """Select a slice around pos without cutting inside a \\macro or $...$ math span."""
+    n = len(text)
     start = max(0, pos - span_len)
-    end = min(len(text), pos + span_len)
-    chunk = text[start:end]
-    # Trim to paragraph boundaries if available
-    prev_para = chunk.rfind("\n\n", 0, pos - start)
+    end = min(n, pos + span_len)
+
+    # Prefer snapping start to paragraph boundary inside [start, pos]
+    prev_para = text.rfind("\n\n", start, pos)
     if prev_para >= 0:
-        chunk = chunk[prev_para + 2 :]
-    cleaned = _clean_prose_text(chunk)
-    return cleaned[:260]
+        start = prev_para + 2
+    elif start > 0:
+        # Snap backward past any mid-command letters/backslash or inside $...$
+        # First check if start landed inside a \macro name
+        probe = start
+        while probe > 0 and text[probe - 1].isalpha():
+            probe -= 1
+        if probe > 0 and text[probe - 1] == "\\":
+            start = probe - 1
+        # If start sits inside an inline $...$ span (odd number of unescaped $ from line start),
+        # move start back to the opening $ (or forward past closing $)
+        line_start = text.rfind("\n", 0, start) + 1
+        dollars_before = len(re.findall(r"(?<!\\)\$", text[line_start:start]))
+        if dollars_before % 2 == 1:
+            open_dollar = text.rfind("$", line_start, start)
+            if open_dollar >= 0:
+                start = open_dollar
+
+    next_para = text.find("\n\n", pos, end)
+    if next_para >= 0:
+        end = next_para
+    elif end < n:
+        # Don't cut inside a \macro
+        while end < n and text[end].isalpha():
+            end += 1
+        # Close inline $...$ if open
+        dollars_in = len(re.findall(r"(?<!\\)\$", text[start:end]))
+        if dollars_in % 2 == 1:
+            close_dollar = text.find("$", end, min(n, end + 80))
+            if close_dollar >= 0:
+                end = close_dollar + 1
+
+    return start, end
+
+
+def _extract_context_snippet(text: str, pos: int, span_len: int = 160) -> Tuple[str, List[Dict[str, str]]]:
+    start, end = _snap_snippet_bounds(text, pos, span_len)
+    chunk = text[start:end].strip()
+    # Strip outer environment wrappers if any
+    chunk = re.sub(r"\\(?:label|centering|vspace|hspace|noindent)\*?(?:\[[^\]]*\])?(?:\{[^}]*\})?", " ", chunk)
+    segs, plain, _ = normalize_latex_inline(chunk)
+    plain = re.sub(r"\\[A-Za-z]+\*?(?:\[[^\]]*\])?", " ", plain)
+    plain = plain.replace("{", "").replace("}", "")
+    plain = re.sub(r"(\d)\s+%", r"\1%", plain)
+    plain = re.sub(r"[ \t]+", " ", plain).strip()
+    return plain[:280], segs
 
 
 def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str, Any]:
@@ -435,6 +486,8 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
     tables: List[Dict[str, Any]] = []
     todos: List[Dict[str, Any]] = []
     prose_sentences: List[Dict[str, Any]] = []
+    paragraphs: List[Dict[str, Any]] = []
+    cite_events: List[Dict[str, Any]] = []
     refs_by_label: Dict[str, List[Dict[str, Any]]] = {}
     all_cited_keys: Set[str] = set()
     referenced_fig_paths: Set[Path] = set()
@@ -510,18 +563,29 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
 
         doc_cite_keys: List[str] = []
         for cm in CITE_RE.finditer(text):
+            cite_line = _line_number_at(text, cm.start()) + line_offset
             for k in cm.group(1).split(","):
                 key = k.strip()
                 if key:
                     doc_cite_keys.append(key)
                     all_cited_keys.add(key)
+                    cite_events.append(
+                        {
+                            "key": key,
+                            "file": rel_file,
+                            "line": cite_line,
+                            "chapter_id": ch_id,
+                            "chapter_num": ch_num,
+                            "chapter_title": ch_title,
+                        }
+                    )
 
         # Collect in-text \ref occurrences (outside \label)
         for rm in REF_RE.finditer(text):
             labels = [lbl.strip() for lbl in rm.group(1).split(",") if lbl.strip()]
             line_no = _line_number_at(text, rm.start()) + line_offset
             sec_title = _section_at(rm.start())
-            snippet = _extract_context_snippet(text, rm.start(), span_len=140)
+            snippet, _ = _extract_context_snippet(text, rm.start(), span_len=140)
             for lbl in labels:
                 refs_by_label.setdefault(lbl, []).append(
                     {
@@ -552,12 +616,14 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                 grp = extract_braced(text, cur)
                 if not grp:
                     continue
-                _, content_plain, _ = normalize_latex_inline(grp[0])
+                content_segs, content_plain, _ = normalize_latex_inline(grp[0])
+                ctx_plain, ctx_segs = _extract_context_snippet(text, tm.start(), span_len=150)
                 todos.append(
                     {
                         "id": f"todo-{len(todos) + 1}",
                         "macro": tm.group(1),
                         "text": content_plain,
+                        "text_segments": content_segs,
                         "raw": grp[0].strip(),
                         "file": rel_file,
                         "line": _line_number_at(text, tm.start()) + line_offset,
@@ -565,7 +631,8 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                         "chapter_num": ch_num,
                         "chapter_title": ch_title,
                         "section_title": _section_at(tm.start()),
-                        "context": _extract_context_snippet(text, tm.start(), span_len=150),
+                        "context": ctx_plain,
+                        "context_segments": ctx_segs,
                     }
                 )
 
@@ -597,7 +664,7 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                 fig_number = (
                     f"{ch_num}-{fig_counter_per_ch[ch_key]}" if ch_num is not None else str(len(figures) + 1)
                 )
-                cap_zh, cap_en = _extract_caption_pair(env_body)
+                cap_zh, cap_en, cap_zh_segs, cap_en_segs = _extract_caption_pair(env_body)
                 labels = [lm.group(1).strip() for lm in LABEL_RE.finditer(env_body)]
                 primary_label = labels[-1] if labels else ""
 
@@ -653,6 +720,8 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                         "labels": labels,
                         "caption_zh": cap_zh,
                         "caption_en": cap_en,
+                        "caption_zh_segments": cap_zh_segs,
+                        "caption_en_segments": cap_en_segs,
                         "file": rel_file,
                         "line": line_no,
                         "chapter_id": ch_id,
@@ -676,7 +745,7 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                 tab_number = (
                     f"{ch_num}-{tab_counter_per_ch[ch_key]}" if ch_num is not None else str(len(tables) + 1)
                 )
-                cap_zh, cap_en = _extract_caption_pair(env_body)
+                cap_zh, cap_en, cap_zh_segs, cap_en_segs = _extract_caption_pair(env_body)
                 labels = [lm.group(1).strip() for lm in LABEL_RE.finditer(env_body)]
                 primary_label = labels[0] if labels else ""
                 parsed_tab = parse_latex_table(env_block)
@@ -688,6 +757,8 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                         "labels": labels,
                         "caption_zh": cap_zh,
                         "caption_en": cap_en,
+                        "caption_zh_segments": cap_zh_segs,
+                        "caption_en_segments": cap_en_segs,
                         "file": rel_file,
                         "line": line_no,
                         "chapter_id": ch_id,
@@ -713,16 +784,71 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
 
             pos = env_end
 
-        # Build prose sentence index for numeric/metric search
+        # Build prose sentence index and paragraph records (for search & analytics)
         prose_text_no_floats = text
-        for env in ("figure", "figure*", "table", "table*", "sidewaystable", "sidewaystable*"):
+        for env in ("figure", "figure*", "table", "table*", "sidewaystable", "sidewaystable*", "equation", "equation*", "align", "align*", "gather", "gather*"):
             prose_text_no_floats = re.sub(
                 r"\\begin\{" + re.escape(env) + r"\}.*?\\end\{" + re.escape(env) + r"\}",
                 lambda m: "\n" * m.group(0).count("\n"),
                 prose_text_no_floats,
                 flags=re.S,
             )
-        for line_idx, raw_line in enumerate(prose_text_no_floats.splitlines(), start=1):
+
+        # Collect blank-line separated paragraphs with line numbers
+        cur_para_lines: List[str] = []
+        cur_para_start = 1
+        all_lines = prose_text_no_floats.splitlines()
+        for idx_ln, raw_ln in enumerate(all_lines, start=1):
+            st_ln = raw_ln.strip()
+            is_break = (
+                not st_ln
+                or st_ln.startswith(r"\chapter")
+                or st_ln.startswith(r"\section")
+                or st_ln.startswith(r"\subsection")
+                or st_ln.startswith(r"\subsubsection")
+                or st_ln.startswith(r"\begin{")
+                or st_ln.startswith(r"\end{")
+            )
+            if is_break:
+                if cur_para_lines:
+                    p_clean = _clean_prose_text(" ".join(cur_para_lines))
+                    p_metrics = _count_text_metrics(p_clean)
+                    if p_metrics["total_chars"] >= 15:
+                        paragraphs.append(
+                            {
+                                "file": rel_file,
+                                "line": cur_para_start + line_offset,
+                                "chapter_id": ch_id,
+                                "chapter_num": ch_num,
+                                "chapter_title": ch_title,
+                                "zone": zone,
+                                "char_count": p_metrics["total_chars"],
+                                "text": p_clean,
+                            }
+                        )
+                    cur_para_lines = []
+                continue
+            if not cur_para_lines:
+                cur_para_start = idx_ln
+            cur_para_lines.append(st_ln)
+        if cur_para_lines:
+            p_clean = _clean_prose_text(" ".join(cur_para_lines))
+            p_metrics = _count_text_metrics(p_clean)
+            if p_metrics["total_chars"] >= 15:
+                paragraphs.append(
+                    {
+                        "file": rel_file,
+                        "line": cur_para_start + line_offset,
+                        "chapter_id": ch_id,
+                        "chapter_num": ch_num,
+                        "chapter_title": ch_title,
+                        "zone": zone,
+                        "char_count": p_metrics["total_chars"],
+                        "text": p_clean,
+                    }
+                )
+
+        for line_idx, raw_line in enumerate(all_lines, start=1):
             stripped = raw_line.strip()
             if not stripped or stripped.startswith(r"\chapter") or stripped.startswith(r"\section"):
                 continue
@@ -739,6 +865,7 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                             "chapter_id": ch_id,
                             "chapter_num": ch_num,
                             "chapter_title": ch_title,
+                            "zone": zone,
                             "text": sent,
                             "numbers": extract_numeric_tokens(sent),
                         }
@@ -855,6 +982,8 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
             "entries": bib_entries,
         },
         "prose_sentences": prose_sentences,
+        "paragraphs": paragraphs,
+        "cite_events": cite_events,
         "watched_files": [str(p) for p in visited_tex + bib_files],
         "graphics_paths": [str(p) for p in graphics_paths],
     }
@@ -871,14 +1000,14 @@ def search_thesis_numbers_and_text(
     if not q:
         return {"query": "", "scope": scope, "table_hits": [], "prose_hits": [], "total_hits": 0}
 
-    q_lower = q.lower()
+    q_norm = normalize_search_text(q)
     table_hits: List[Dict[str, Any]] = []
     prose_hits: List[Dict[str, Any]] = []
 
     if scope in ("all", "tables"):
         for tab in snapshot.get("tables", []):
             for cell in tab.get("plain_cells", []):
-                if q_lower in cell["text"].lower():
+                if q_norm in normalize_search_text(cell["text"]):
                     table_hits.append(
                         {
                             "table_id": tab["id"],
@@ -903,7 +1032,7 @@ def search_thesis_numbers_and_text(
 
     if scope in ("all", "prose"):
         for sent in snapshot.get("prose_sentences", []):
-            if q_lower in sent["text"].lower():
+            if q_norm in normalize_search_text(sent["text"]):
                 prose_hits.append(
                     {
                         "file": sent["file"],
